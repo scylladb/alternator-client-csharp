@@ -9,7 +9,8 @@ next patch after the highest stable root Git tag; prerelease and nested tags do
 not affect selection. This repository historically uses unprefixed NuGet tags;
 selection recognizes both `2.0.5` and `v2.0.5`, while NuGet and prepared release
 history retain the native unprefixed version. A repository without stable tags
-must supply an explicit version for its first release. Existing versions fail
+uses the project's `VersionPrefix` for its first release. An explicit input still
+overrides automatic selection. Existing versions fail
 before build or signing.
 
 Both workflows run only from `main`, serialize through `repository-release`,
