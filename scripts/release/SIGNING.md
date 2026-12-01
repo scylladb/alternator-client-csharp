@@ -1,5 +1,34 @@
 # Repository release signing
 
+## Workflow entry points
+
+`Release` (`release.yml`) and `Release dry run` (`release-dry-run.yml`) share
+one workflow dispatch contract. Both accept only `release-version`: an
+optional string such as `v1.1.0`, defaulting to an empty string. Empty selects the
+next patch after the highest stable root Git tag; prerelease and nested tags do
+not affect selection. This repository historically uses unprefixed NuGet tags;
+selection recognizes both `2.0.5` and `v2.0.5`, while NuGet and prepared release
+history retain the native unprefixed version. A repository without stable tags
+must supply an explicit version for its first release. Existing versions fail
+before build or signing.
+
+Both workflows run only from `main`, serialize through `repository-release`,
+validate the dispatch SHA, and run helper tests, build, formatting, unit tests,
+cluster infrastructure tests, integration tests, packaging, and installation checks.
+`Release dry run` uploads unsigned package previews and sanitized logs. It has no
+release environment, signing secrets, NuGet token, OIDC permission, remote Git
+updates, or package uploads. It records the selected version and preview result
+in the Actions summary. `Release` retains the protected signing/publication job
+and NuGet trusted publishing described below.
+
+The former `dry-run`, `skip-tests`, `target-tag`, and `next-version` workflow
+inputs are removed. Use `Release dry run` for preview; local Make overrides
+remain available for advanced signed rehearsals. `Recover GitHub release` keeps
+its native recovery inputs because it repairs notes for already published
+packages without preparing or uploading another package. The release-note
+classifier input is `pull_request`.
+
+
 The public certificate in `publisher.asc` is safe to commit and is registered on
 `scylladb-publisher`. Keep it available to consumers; it does not belong in secrets.
 
@@ -19,7 +48,7 @@ Release Make targets and directly callable history commands enforce the local
 operator policy before release work begins: the authenticated `gh` user must be
 `scylladb-publisher` (use `gh auth switch` if needed). In Actions, the protected
 `release` environment authorizes operators through `scylladb/drivers` approval,
-including dry runs and reruns. Approved maintainers may differ from the publisher;
+including publication reruns. The separate unsigned workflow preview needs no deployment approval. Approved maintainers may differ from the publisher;
 the actor's account does not select the signing key. The guard owns the local
 operator check for Make entrypoints and directly callable guard commands.
 The signer, NuGet publisher credentials, and release operator are separate identities.
@@ -102,10 +131,8 @@ helper; Make never expands or prints its value. In Actions, validation, tests,
 packaging, and installation checks finish before protected approval is requested.
 The validation job has no release environment, signing secrets, publishing token, or
 OIDC permission. It always runs the trusted release helper tests from the workflow
-revision, including when project tests are skipped. It preserves the current Makefile,
-signing helper, log guard, and certificate outside the checkout before selecting an older release target. A branch
-input selects its tip; a tag input selects its preceding commit, preserving the existing rerun
-behavior. Existing tags remain untouched. Historical preparation and dry runs need
+revision, without skipping project tests in Actions. It preserves the current Makefile,
+signing helper, log guard, and certificate outside the checkout before selecting an older release target. Local `RELEASE_TARGET_TAG` controls remain available for historical rehearsal; a branch selects its tip and a tag selects its preceding commit. Existing tags remain untouched. Historical preparation and dry runs need
 a new unused version; they must not replace the selected tag or another published
 tag. New NuGet package publication is supported only from `main`. A non-main
 publication request is rejected before target checkout or release preparation;
@@ -124,11 +151,9 @@ the release plan using tools preserved from the workflow revision. The release t
 must match validation's tree output. Package bytes are treated as data: this runner
 never restores, builds, tests, installs, or executes selected-target code. It creates
 and verifies signed history, signs the unchanged packages, rechecks release blockers,
-then conditionally publishes. Dry runs still require approval and create signatures
-and local Git refs, but skip NuGet login, upload, and remote Git pushes.
+then publishes. The separate `Release dry run` workflow never enters this signing job; it builds unsigned packages with read-only permissions and requires no release credentials or deployment approval.
 Before importing signing credentials, the release job checks the recorded source
-ref through GitHub's API. A changed or missing branch or tag stops the run, including
-dry runs, and requires new validation. Publication repeats this check before
+ref through GitHub's API. A changed or missing branch or tag stops the run, and requires new validation. Publication repeats this check before
 requesting a NuGet token. These checks compare the original ref without selecting
 new source or rebuilding packages. Historical tag targets retain their recorded
 preceding commit, and moving the tag cannot switch the approved package bytes.
@@ -273,13 +298,13 @@ differently.
 Validate the protected signing-subkey export and nonempty single-line passphrase,
 then upload `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` to that environment
 through stdin or a secret-management API. Do not place values in shell command
-arguments or logs. Test an approved upload-free dry run launched from `main`, including
+arguments or logs. Test the credential-free `Release dry run` workflow from `main`; separately validate protected publication, including
 initial dispatch and rerun by approved maintainers who differ from `scylladb-publisher`,
 then remove repository-level copies of the signing secrets after the environment-aware
 workflow is active.
 The environment contains `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE`, uploaded through
 stdin from the validated repository-specific signing-subkey export and passphrase.
-An approved workflow dry run and repository-secret retirement remain rollout steps.
+Protected publication validation and repository-secret retirement remain rollout steps.
 Configure a NuGet.org trusted publishing policy for owner `scylladb`, repository
 `alternator-client-csharp`, workflow file `release.yml`, and environment `release`,
 scoped to `ScyllaDB.Alternator`, under the NuGet.org account `scylladb.publish.code`.

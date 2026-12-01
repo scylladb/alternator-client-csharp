@@ -5,7 +5,7 @@ on:
     types: [opened, synchronize, reopened, edited, closed]
   workflow_dispatch:
     inputs:
-      pull-request:
+      pull_request:
         description: Pull request number to classify, including merged PRs
         required: true
         type: string
@@ -16,7 +16,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: release-notes-${{ github.event.pull_request.number || inputs.pull-request }}
+  group: release-notes-${{ github.event.pull_request.number || inputs.pull_request }}
   cancel-in-progress: false
 
 jobs:
@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pull-request }}
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pull_request }}
     steps:
       - name: Confirm pull request target
         id: target

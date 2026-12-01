@@ -138,4 +138,4 @@ class GitHubReleaseTests(unittest.TestCase):
         self.assertLess(history, create)
         self.assertLess(workflow.index('      - name: Validate GitHub release source before publication'),
                         workflow.index('      - name: Authenticate NuGet trusted publisher'))
-        self.assertIn('if: inputs.dry-run == false', workflow[create:workflow.index('      - name: Perform release dry-run')])
+        self.assertNotIn('inputs.dry-run', workflow)
