@@ -105,7 +105,7 @@ test('target confirmation precedes setup and persists matching manual or trusted
   assert.deepEqual(event.calls, []);
   assert.equal(steps.at(-1).env.CONFIRMED_PR, '${{ steps.target.outputs.confirmed-pr }}');
   assert.equal(steps.at(-1).env.TARGET_OUTCOME, '${{ steps.target.outcome }}');
-  assert.equal(workflow.on.workflow_dispatch.inputs['pull-request'].required, true);
+  assert.equal(workflow.on.workflow_dispatch.inputs.pull_request.required, true);
 });
 
 test('ordinary issues, failed lookups and mismatched identities never permit label writes', async () => {

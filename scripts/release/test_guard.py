@@ -216,7 +216,7 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(result.returncode, code)
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
         early = workflow.index("Reject non-main package publication before preparation")
-        self.assertIn("if: inputs.dry-run == false", workflow[early:early + 240])
+        self.assertNotIn("inputs.dry-run", workflow)
         self.assertLess(early, workflow.index("Checkout selected release target"))
         self.assertLess(early, workflow.index("Plan release versions and source tree"))
         self.assertLess(early, workflow.index("Authenticate NuGet trusted publisher"))
@@ -225,14 +225,14 @@ class PolicyTests(unittest.TestCase):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
         self.assertIn("      id-token: write\n", workflow)
         login = workflow.split("      - name: Authenticate NuGet trusted publisher\n")[1].split("      - name:")[0]
-        self.assertIn("if: inputs.dry-run == false", login)
+        self.assertNotIn("if:", login)
         self.assertIn("uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841", login)
         self.assertIn("user: scylladb.publish.code", login)
         self.assertNotIn("secrets.NUGET_API_KEY", workflow)
         self.assertEqual(workflow.count("steps.nuget-login.outputs.NUGET_API_KEY"), 1)
         publish = workflow.split("      - name: Perform release\n")[1].split("      - name:")[0]
         self.assertIn("NUGET_PUBLISH_TOKEN: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}", publish)
-        self.assertIn("if: inputs.dry-run == false", publish)
+        self.assertNotIn("if:", publish)
         self.assertLess(workflow.index("Recheck for open release blockers"),
                         workflow.index("Authenticate NuGet trusted publisher"))
 
@@ -289,9 +289,6 @@ class PolicyTests(unittest.TestCase):
         signing_step = release.split("      - name: Sign and verify NuGet packages and checksums\n")[1].split("      - name:")[0]
         self.assertIn('run: make -f "$RUNNER_TEMP/release-policy/Makefile" release-sign', signing_step)
         self.assertNotIn("if:", signing_step)
-        dry_run = release.split("      - name: Perform release dry-run\n")[1].split("      - name:")[0]
-        self.assertIn("if: inputs.dry-run == true", dry_run)
-        self.assertIn('run: make -f "$RUNNER_TEMP/release-policy/Makefile" release-dry-run-summary', dry_run)
         self.assertIn("name: validated-packages-${{ github.run_attempt }}", upload)
         self.assertIn("name: nuget-package-${{ github.run_attempt }}", release)
         self.assertLess(validation.index("Preserve repository signing policy"),
@@ -303,7 +300,7 @@ class PolicyTests(unittest.TestCase):
         self.assertLess(release.index("Verify prepared history with public key only"),
                         release.index("Authenticate NuGet trusted publisher"))
         push = release.split("      - name: Publish verified release history\n")[1].split("      - name:")[0]
-        self.assertIn("if: inputs.dry-run == false", push)
+        self.assertNotIn("if:", push)
         self.assertLess(release.index("      - name: Perform release\n"),
                         release.index("Publish verified release history"))
 
