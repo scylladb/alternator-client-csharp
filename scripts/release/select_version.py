@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import xml.etree.ElementTree as ET
 
 import signing
 
@@ -15,14 +16,15 @@ STABLE = rf"({NUMBER})\.({NUMBER})\.({NUMBER})"
 VERSION = rf"v{STABLE}(?:-{IDENTIFIER}(?:\.{IDENTIFIER})*)?"
 
 
-def select(value, tags):
+def select(value, tags, initial_version=""):
     if not value:
         versions = [tuple(map(int, match.groups())) for tag in tags
                     if (match := re.fullmatch(r"v?" + STABLE, tag))]
-        if not versions:
-            raise signing.SigningError("Cannot select the next patch: no stable root version tag exists.")
-        major, minor, patch = max(versions)
-        value = f"v{major}.{minor}.{patch + 1}"
+        if versions:
+            major, minor, patch = max(versions)
+            value = f"v{major}.{minor}.{patch + 1}"
+        else:
+            value = "v" + initial_version
     if not re.fullmatch(VERSION, value):
         raise signing.SigningError("Expected a release version such as v1.1.0 or v1.1.0-rc.1.")
     native = value[1:]
@@ -63,7 +65,12 @@ def main():
         if sys.argv[1:]:
             raise signing.SigningError("Expected no arguments, summary, or release-summary.")
         tags = signing.run(["git", "tag", "--list"]).splitlines()
-        version = select(os.environ.get("RELEASE_VERSION", ""), tags)
+        value = os.environ.get("RELEASE_VERSION", "")
+        initial_version = ""
+        if not value:
+            project = ET.parse("ScyllaDB.Alternator.csproj").getroot()
+            initial_version = project.findtext("./PropertyGroup/VersionPrefix", "")
+        version = select(value, tags, initial_version)
         with Path(os.environ["GITHUB_ENV"]).open("a") as output:
             output.write(f"RELEASE_VERSION={version}\n")
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as output:
