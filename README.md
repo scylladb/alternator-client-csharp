@@ -268,6 +268,9 @@ AmazonDynamoDBClient client = AlternatorDynamoDBClient.builder()
     .build();
 ```
 
+CA certificate files passed to `withCaCertPath(...)` can use PEM, DER, or
+passwordless PKCS#12 format.
+
 Preloaded certificates can be supplied when certificate material is already
 available in memory:
 

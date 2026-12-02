@@ -84,9 +84,10 @@ namespace ScyllaDB.Alternator
             Assert.That(((X509Certificate2)socketsHttpHandler.SslOptions.ClientCertificates![0]).HasPrivateKey, Is.True);
         }
 
-        [TestCase(true)]
-        [TestCase(false)]
-        public void AlternatorHttpClientFactoryAcceptsCustomCaCertificateFileTest(bool pem)
+        [TestCase("PEM")]
+        [TestCase("DER")]
+        [TestCase("PKCS12")]
+        public void AlternatorHttpClientFactoryAcceptsCustomCaCertificateFileTest(string format)
         {
             using var caCertificate = CreateSelfSignedCertificate("CN=alternator-ca-test", true);
             using var serverCertificate = CreateIssuedCertificate("CN=alternator-server-test", caCertificate);
@@ -95,13 +96,14 @@ namespace ScyllaDB.Alternator
             try
             {
                 var caPath = Path.Combine(directory, "ca.crt");
-                if (pem)
+                if (format == "PEM")
                 {
                     File.WriteAllText(caPath, caCertificate.ExportCertificatePem());
                 }
                 else
                 {
-                    File.WriteAllBytes(caPath, caCertificate.Export(X509ContentType.Cert));
+                    var contentType = format == "PKCS12" ? X509ContentType.Pkcs12 : X509ContentType.Cert;
+                    File.WriteAllBytes(caPath, caCertificate.Export(contentType));
                 }
 
                 var tlsConfig = TlsConfig.builder()
