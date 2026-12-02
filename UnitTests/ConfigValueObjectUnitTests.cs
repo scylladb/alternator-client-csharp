@@ -196,6 +196,9 @@ namespace ScyllaDB.Alternator
 
             Assert.That(enabled.HeadersWhitelist, Does.Contain("Authorization"));
             Assert.That(enabled.HeadersWhitelist, Does.Contain("X-Amz-Date"));
+            Assert.That(enabled.HeadersWhitelist, Does.Contain("X-Amz-Api-Version"));
+            Assert.That(enabled.HeadersWhitelist, Does.Contain("X-Amz-Content-SHA256"));
+            Assert.That(enabled.HeadersWhitelist, Does.Contain("X-Amz-Security-Token"));
             Assert.That(enabled.HeadersWhitelist, Does.Contain("Content-Encoding"));
             Assert.That(enabled.HeadersWhitelist, Does.Contain("User-Agent"));
         }

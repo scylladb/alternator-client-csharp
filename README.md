@@ -361,6 +361,9 @@ allow-list is supplied, the client computes one from the effective Alternator
 configuration. The computed list keeps the required transport headers and adds
 authentication, request compression, and User-Agent headers when those features
 are enabled.
+Authenticated allow-lists retain `X-Amz-Api-Version`, `X-Amz-Content-SHA256`, and
+`X-Amz-Security-Token` so filtering preserves the SDK's signed headers, including
+requests made with session credentials.
 
 ```csharp
 AmazonDynamoDBClient client = AlternatorDynamoDBClient.builder()
