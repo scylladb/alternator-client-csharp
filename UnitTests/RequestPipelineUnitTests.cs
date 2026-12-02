@@ -440,6 +440,66 @@ namespace ScyllaDB.Alternator
             Assert.That(innerHandler.Disposed, Is.True);
         }
 
+        [TestCase(false, 0)]
+        [TestCase(true, 0)]
+        [TestCase(false, 1)]
+        [TestCase(true, 1)]
+        [TestCase(false, 2)]
+        [TestCase(true, 2)]
+        public async Task OptimizedAuthenticatedRequestsPreserveSignedHeadersTest(bool sessionCredentials, int whitelistMode)
+        {
+            using var server = new CountingKeepAliveHttpServer(new[]
+            {
+                new TestHttpResponse(HttpStatusCode.OK, "{\"TableNames\":[]}"),
+            });
+            AWSCredentials credentials = sessionCredentials
+                ? new SessionAWSCredentials("test-access-key", "test-secret-key", "test-session-token")
+                : new BasicAWSCredentials("test-access-key", "test-secret-key");
+            var builder = AlternatorDynamoDBClient.builder()
+                .endpointOverride(server.BaseUri.ToString())
+                .credentialsProvider(credentials)
+                .withOptimizeHeaders(true)
+                .ConfigureAws(config =>
+                {
+                    config.MaxErrorRetry = 0;
+                    config.Timeout = TimeSpan.FromSeconds(5);
+                })
+                .WithoutValidation()
+                .WithDeferredStart();
+            if (whitelistMode == 1)
+            {
+                builder.withHeadersWhitelist(AlternatorConfig.builder().authenticationEnabled(true).getRequiredHeaders());
+            }
+            else if (whitelistMode == 2)
+            {
+                builder.withCustomOptimizeHeaders(config => config.getRequiredHeaders());
+            }
+
+            using var client = builder.build();
+            var response = await client.ListTablesAsync().ConfigureAwait(false);
+            await server.WaitAsync().ConfigureAwait(false);
+
+            Assert.That(response.TableNames, Is.Empty);
+            Assert.That(server.LastRequestHeaders, Is.Not.Null);
+            var headers = server.LastRequestHeaders!.Split("\r\n", StringSplitOptions.RemoveEmptyEntries)
+                .Skip(1)
+                .ToDictionary(
+                    line => line[..line.IndexOf(':')],
+                    line => line[(line.IndexOf(':') + 1)..].Trim(),
+                    StringComparer.OrdinalIgnoreCase);
+            var signedHeaders = headers["Authorization"].Split("SignedHeaders=")[1].Split(',')[0].Split(';');
+
+            Assert.That(signedHeaders.Where(header => !headers.ContainsKey(header)), Is.Empty);
+            Assert.That(headers.ContainsKey("X-Amz-Api-Version"), Is.True);
+            Assert.That(headers.ContainsKey("X-Amz-Content-SHA256"), Is.True);
+            Assert.That(headers.ContainsKey("X-Amz-Security-Token"), Is.EqualTo(sessionCredentials));
+            Assert.That(headers.ContainsKey("amz-sdk-invocation-id"), Is.False);
+            if (sessionCredentials)
+            {
+                Assert.That(headers["X-Amz-Security-Token"], Is.EqualTo("test-session-token"));
+            }
+        }
+
         [Test]
         public void AlternatorUserAgentApplyToRequestReplacesAwsSdkUserAgentHeaderTest()
         {
@@ -881,6 +941,8 @@ namespace ScyllaDB.Alternator
 
             internal int RequestCount => Volatile.Read(ref this.requestCount);
 
+            internal string? LastRequestHeaders { get; private set; }
+
             public void Dispose()
             {
                 if (this.disposed)
@@ -928,7 +990,25 @@ namespace ScyllaDB.Alternator
                 return -1;
             }
 
-            private static async Task<bool> ReadRequestAsync(NetworkStream stream, CancellationToken cancellationToken)
+            private static async Task WriteResponseAsync(
+                NetworkStream stream,
+                TestHttpResponse response,
+                bool keepAlive,
+                CancellationToken cancellationToken)
+            {
+                var body = Encoding.UTF8.GetBytes(response.Body);
+                var headers = Encoding.ASCII.GetBytes(
+                    $"HTTP/1.1 {(int)response.StatusCode} {response.StatusCode}\r\n" +
+                    "Content-Type: application/json\r\n" +
+                    $"Content-Length: {body.Length}\r\n" +
+                    $"Connection: {(keepAlive ? "keep-alive" : "close")}\r\n" +
+                    "\r\n");
+                await stream.WriteAsync(headers, 0, headers.Length, cancellationToken).ConfigureAwait(false);
+                await stream.WriteAsync(body, 0, body.Length, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            private async Task<bool> ReadRequestAsync(NetworkStream stream, CancellationToken cancellationToken)
             {
                 var buffer = new List<byte>();
                 var chunk = new byte[256];
@@ -946,6 +1026,7 @@ namespace ScyllaDB.Alternator
                 }
 
                 var headerText = Encoding.ASCII.GetString(buffer.Take(headerEnd).ToArray());
+                this.LastRequestHeaders = headerText;
                 var contentLength = 0;
                 foreach (var line in headerText.Split("\r\n", StringSplitOptions.None))
                 {
@@ -971,24 +1052,6 @@ namespace ScyllaDB.Alternator
                 return true;
             }
 
-            private static async Task WriteResponseAsync(
-                NetworkStream stream,
-                TestHttpResponse response,
-                bool keepAlive,
-                CancellationToken cancellationToken)
-            {
-                var body = Encoding.UTF8.GetBytes(response.Body);
-                var headers = Encoding.ASCII.GetBytes(
-                    $"HTTP/1.1 {(int)response.StatusCode} {response.StatusCode}\r\n" +
-                    "Content-Type: application/json\r\n" +
-                    $"Content-Length: {body.Length}\r\n" +
-                    $"Connection: {(keepAlive ? "keep-alive" : "close")}\r\n" +
-                    "\r\n");
-                await stream.WriteAsync(headers, 0, headers.Length, cancellationToken).ConfigureAwait(false);
-                await stream.WriteAsync(body, 0, body.Length, cancellationToken).ConfigureAwait(false);
-                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-            }
-
             private async Task RunAsync()
             {
                 try
@@ -1000,7 +1063,7 @@ namespace ScyllaDB.Alternator
                         using var stream = client.GetStream();
                         while (!this.cancellation.IsCancellationRequested && this.RequestCount < this.responses.Count)
                         {
-                            var hasRequest = await ReadRequestAsync(stream, this.cancellation.Token).ConfigureAwait(false);
+                            var hasRequest = await this.ReadRequestAsync(stream, this.cancellation.Token).ConfigureAwait(false);
                             if (!hasRequest)
                             {
                                 break;

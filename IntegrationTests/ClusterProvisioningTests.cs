@@ -35,8 +35,9 @@ namespace ScyllaDB.Alternator
             Assert.That(second.Resources.NewTableName("table"), Is.Not.EqualTo(first.Resources.NewTableName("table")));
         }
 
-        [Test]
-        public async Task AuthorizedClusterProvidesWorkingCredentials()
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task AuthorizedClusterProvidesWorkingCredentials(bool optimizeHeaders)
         {
             var spec = ClusterSpecs.Default
                 .WithTopology(ClusterTopology.SingleDatacenter(1))
@@ -47,8 +48,11 @@ namespace ScyllaDB.Alternator
             using var unauthorizedClient = AlternatorDynamoDBClient.builder()
                 .endpointOverride(connection.SeedEndpoint)
                 .credentialsProvider(new BasicAWSCredentials("wrong-user", "wrong-password"))
+                .withOptimizeHeaders(optimizeHeaders)
                 .Build();
-            using var client = lease.Cluster.ClientBuilder(AlternatorTransport.Http).Build();
+            using var client = lease.Cluster.ClientBuilder(AlternatorTransport.Http)
+                .withOptimizeHeaders(optimizeHeaders)
+                .Build();
 
             Assert.That(
                 new Func<Task>(async () => await unauthorizedClient.ListTablesAsync()),

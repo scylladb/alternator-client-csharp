@@ -90,6 +90,9 @@ namespace ScyllaDB.Alternator
         {
             "Authorization",
             "X-Amz-Date",
+            "X-Amz-Api-Version",
+            "X-Amz-Content-SHA256",
+            "X-Amz-Security-Token",
         });
 
 #pragma warning disable SA1310, IDE1006
