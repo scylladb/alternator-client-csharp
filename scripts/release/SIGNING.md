@@ -138,7 +138,7 @@ a new unused version; they must not replace the selected tag or another publishe
 tag. New NuGet package publication is supported only from `main`. A non-main
 publication request is rejected before target checkout or release preparation;
 the directly callable publisher also requires the validated `main` source.
-Selected targets must retain the .NET 8 `ScyllaDB.Alternator` package project policy.
+Selected targets must retain the .NET 10 `ScyllaDB.Alternator` package project policy.
 Always invoke the preserved Makefile with `make -f` after changing revisions; the
 checkout helper no longer overwrites historical files or deletes local tags.
 Validation records the exact selected commit SHA and the original branch or tag ref
