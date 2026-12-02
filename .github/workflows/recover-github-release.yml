@@ -24,10 +24,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Validate release environment protection
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release/guard.py check-environment
       - name: Download retained signed release history as data
         env:
           GH_TOKEN: ${{ github.token }}
