@@ -42,33 +42,6 @@ def authorize_operator():
         raise Unsafe("local publication requires the configured publisher account")
 
 
-def check_environment():
-    repository = os.environ.get("GITHUB_REPOSITORY", "")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
-        raise Unsafe("missing workflow repository")
-    endpoint = "repos/" + repository + "/environments/release"
-    environment = json.loads(signing.run(["gh", "api", endpoint]))
-    approvals = [rule for rule in environment.get("protection_rules", [])
-                 if rule.get("type") == "required_reviewers"]
-    reviewers = approvals[0].get("reviewers", []) if len(approvals) == 1 else []
-    reviewer = reviewers[0].get("reviewer", {}) if len(reviewers) == 1 else {}
-    policy = environment.get("deployment_branch_policy") or {}
-    if (environment.get("can_admins_bypass") is not False or len(approvals) != 1
-            or approvals[0].get("prevent_self_review") is not True
-            or len(reviewers) != 1 or reviewers[0].get("type") != "Team"
-            or reviewer.get("slug") != "drivers"
-            or reviewer.get("html_url") != "https://github.com/orgs/scylladb/teams/drivers"
-            or policy.get("custom_branch_policies") is not True
-            or policy.get("protected_branches") is not False):
-        raise Unsafe("release environment requires only scylladb/drivers approval, no self-review/bypass, and main-only launch refs")
-    # A second page means more allowed branches than the one supported here.
-    rules = json.loads(signing.run(["gh", "api", endpoint + "/deployment-branch-policies?per_page=100"]))
-    branches = rules.get("branch_policies", [])
-    if (rules.get("total_count") != 1 or len(branches) != 1
-            or branches[0].get("name") != "main" or branches[0].get("type") != "branch"):
-        raise Unsafe("release environment must allow only the main branch")
-
-
 def check_inputs():
     version = os.environ.get("RELEASE_VERSION", "")
     if version and not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?", version):
@@ -478,9 +451,6 @@ def main():
             authorize_operator()
             if sys.argv[1:] == ["check-user"]:
                 return 0
-            if sys.argv[1:] == ["check-environment"]:
-                check_environment()
-                return 0
             if sys.argv[1:] == ["checkout-target"]:
                 checkout_target()
                 return 0
@@ -524,7 +494,7 @@ def main():
                 env = signing.build_environment()
                 env["DOTNET_FORMAT_VERBOSITY"] = "normal"
                 return capture(sys.argv[2:], env, secret_forms(os.environ), logs, interrupted)
-            raise Unsafe("expected run COMMAND, publish, check-user, check-target, record-source, check-source, checkout-target, or check-environment")
+            raise Unsafe("expected run COMMAND, publish, check-user, check-target, record-source, check-source, or checkout-target")
     except (Unsafe, signing.SigningError):
         print("Release safety check failed; values withheld.", file=sys.stderr)
     except Exception:

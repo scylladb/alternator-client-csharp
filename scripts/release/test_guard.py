@@ -4,7 +4,6 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import base64
 import os
-import copy
 import json
 from pathlib import Path
 import subprocess
@@ -166,7 +165,7 @@ class CaptureTests(unittest.TestCase):
 
 class PolicyTests(unittest.TestCase):
     def test_direct_guard_enforces_local_operator_policy_before_any_work(self):
-        for command in (["check-user"], ["check-environment"], ["checkout-target"],
+        for command in (["check-user"], ["checkout-target"],
                         ["check-publication-target"],
                         ["check-target"], ["record-source"], ["check-source"],
                         ["run", "unused"], ["publish"]):
@@ -247,16 +246,11 @@ class PolicyTests(unittest.TestCase):
         for capability in ("secrets.", "id-token:", "NUGET_PUBLISH_TOKEN", "NuGet/login"):
             self.assertNotIn(capability, validation)
         self.assertIn("    environment: release\n", release)
-        preflight = "run: python3 scripts/release/guard.py check-environment"
-        self.assertIn(preflight, validation)
-        self.assertLess(validation.index(preflight), validation.index("Checkout selected release target"))
         helpers = validation.split("      - name: Test trusted release helpers\n")[1].split("      - name:")[0]
         self.assertIn("run: make test-release-signing", helpers)
         self.assertNotIn("if:", helpers)
         self.assertLess(validation.index("Test trusted release helpers"),
                         validation.index("Checkout selected release target"))
-        self.assertIn(preflight, release)
-        self.assertLess(release.index(preflight), release.index("Sign and verify NuGet packages and checksums"))
         self.assertIn("          ref: ${{ github.sha }}\n", release)
         self.assertNotIn("inputs.target-tag", release)
         for executable in ("release-build", "release-prepare", "dotnet restore", "dotnet test",
@@ -354,50 +348,6 @@ class PolicyTests(unittest.TestCase):
                              '-p:Description=Pub""lic;Version=1.2.3',
                              '-p:Description="Pub""lic"',
                              r'-p:Description="Public\";Password=label"'])
-
-    def test_protected_environment_fails_closed_on_weaker_settings(self):
-        environment = {"can_admins_bypass": False,
-                       "protection_rules": [{"type": "required_reviewers", "prevent_self_review": True,
-                                             "reviewers": [{"type": "Team", "reviewer": {
-                                                 "slug": "drivers", "html_url": "https://github.com/orgs/scylladb/teams/drivers"}}]}],
-                       "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
-        branches = {"total_count": 1, "branch_policies": [{"name": "main", "type": "branch"}]}
-        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/repo"}, clear=True):
-            with patch.object(signing, "run", side_effect=[json.dumps(environment), json.dumps(branches)]):
-                guard.check_environment()
-            invalid = []
-            for name, value in [("can_admins_bypass", True), ("protection_rules", []),
-                                ("deployment_branch_policy", None)]:
-                candidate = copy.deepcopy(environment)
-                candidate[name] = value
-                invalid.append(candidate)
-            for name in ("prevent_self_review", "reviewers"):
-                candidate = copy.deepcopy(environment)
-                candidate["protection_rules"][0][name] = False if name == "prevent_self_review" else []
-                invalid.append(candidate)
-            for reviewers in ([{"type": "Team", "reviewer": {"slug": "other"}}],
-                              [{"type": "User", "reviewer": {"login": "drivers"}}],
-                              [{"type": "Team", "reviewer": {"slug": "drivers",
-                                "html_url": "https://github.com/orgs/other/teams/drivers"}}],
-                              environment["protection_rules"][0]["reviewers"] * 2,
-                              environment["protection_rules"][0]["reviewers"] + [{"type": "User"}]):
-                candidate = copy.deepcopy(environment)
-                candidate["protection_rules"][0]["reviewers"] = reviewers
-                invalid.append(candidate)
-            for candidate in invalid:
-                with self.subTest(environment=candidate), \
-                        patch.object(signing, "run", side_effect=[json.dumps(candidate), json.dumps(branches)]), \
-                        self.assertRaises(guard.Unsafe):
-                    guard.check_environment()
-            for branch in [{"total_count": 0, "branch_policies": []},
-                           {"total_count": 1, "branch_policies": [{"name": "*", "type": "branch"}]},
-                           {"total_count": 1, "branch_policies": [{"name": "main", "type": "tag"}]}]:
-                with self.subTest(branch=branch), patch.object(signing, "run", side_effect=[json.dumps(environment), json.dumps(branch)]), \
-                        self.assertRaises(guard.Unsafe):
-                    guard.check_environment()
-            with patch.object(signing, "run", side_effect=signing.SigningError("missing environment")), \
-                    self.assertRaises(signing.SigningError):
-                guard.check_environment()
 
     def test_direct_guard_cannot_bypass_local_operator_policy(self):
         with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}, clear=True), \

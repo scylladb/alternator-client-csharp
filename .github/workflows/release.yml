@@ -56,11 +56,6 @@ jobs:
       - name: Select release version
         run: python3 scripts/release/select_version.py
 
-      - name: Validate release environment protection
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release/guard.py check-environment
-
       - name: Reject non-main package publication before preparation
         run: python3 scripts/release/guard.py check-publication-target
 
@@ -182,11 +177,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
-
-      - name: Validate release environment protection
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release/guard.py check-environment
 
       - name: Preserve trusted release tools
         run: |

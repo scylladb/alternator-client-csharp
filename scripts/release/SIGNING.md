@@ -48,8 +48,8 @@ certifies the signing subkey and remains offline.
 Release Make targets and directly callable history commands enforce the local
 operator policy before release work begins: the authenticated `gh` user must be
 `scylladb-publisher` (use `gh auth switch` if needed). In Actions, the protected
-`release` environment authorizes operators through `scylladb/drivers` approval,
-including publication reruns. The separate unsigned workflow preview needs no deployment approval. Approved maintainers may differ from the publisher;
+`release` environment authorizes operators through its configured deployment
+protection rules, including publication reruns. The separate unsigned workflow preview needs no deployment approval. Approved maintainers may differ from the publisher;
 the actor's account does not select the signing key. The guard owns the local
 operator check for Make entrypoints and directly callable guard commands.
 The signer, NuGet publisher credentials, and release operator are separate identities.
@@ -282,19 +282,13 @@ uncatchable kills or machine failure still require runner/workspace cleanup.
 ## Deployment environment rollout
 
 The GitHub [`release` environment](https://github.com/scylladb/alternator-client-csharp/settings/environments)
-was provisioned on 2026-10-22 with required approval from `scylladb/drivers`, self-review
-disabled, administrator bypass disabled, and a custom branch rule permitting only
-`main`. The `drivers` team has explicit read access to this repository so GitHub can
-use it as an environment reviewer.
-The branch rule applies to the workflow launch ref, including historical target runs.
-Only the dependent release job declares this environment, so approval follows
+controls deployment approval, reviewer selection, self-review, administrator bypass,
+and allowed launch refs through repository settings. Release tooling uses those
+settings without imposing a specific reviewer or protection-rule configuration.
+The release and recovery jobs declare this environment. Release approval follows
 successful validation and covers signing and NuGet publication on a separate runner.
-YAML alone does not configure these protections or provision secrets. A runtime
-preflight checks that `scylladb/drivers` is the sole required reviewer, self-review
-and bypass are disabled, and the launch-ref rule allows only `main`. It runs before
-target checkout and again on the release runner; it fails closed if the environment
-is missing, has a different or additional reviewer, or is otherwise configured
-differently.
+YAML alone does not configure these protections or provision secrets. The release
+workflow and source checks continue to require `main` for new package publication.
 
 Validate the protected signing-subkey export and nonempty single-line passphrase,
 then upload `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` to that environment
@@ -325,7 +319,7 @@ for policy registration and the short-lived credential exchange.
 `make test-release-signing` runs disposable-key/Git and real Make tests with a .NET
 substitute, plus guard subprocess tests. It covers independent Actions operator
 and signer identities on initial runs and reruns, local publisher authorization,
-the sole drivers reviewer, validation/approval wiring,
+validation/approval wiring,
 separate-workspace signing of unchanged package data with trusted tools,
 unsigned/tampered/incompletely listed publication inputs, pinned signer and revocation
 and expiry checks, matching `GOODSIG`/`VALIDSIG` records, post-use protection checks,
