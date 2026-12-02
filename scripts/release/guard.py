@@ -115,9 +115,9 @@ def check_target():
     # the minimum supported project policy without executing historical build code.
     project = ET.parse("ScyllaDB.Alternator.csproj").getroot()
     if (project.attrib.get("Sdk") != "Microsoft.NET.Sdk"
-            or project.findtext(".//TargetFramework") != "net8.0"
+            or project.findtext(".//TargetFramework") != "net10.0"
             or project.findtext(".//PackageId") != "ScyllaDB.Alternator"):
-        raise Unsafe("release target must be the supported .NET 8 Alternator package")
+        raise Unsafe("release target must be the supported .NET 10 Alternator package")
 
 
 def record_source():

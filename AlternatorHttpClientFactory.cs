@@ -273,7 +273,7 @@ namespace ScyllaDB.Alternator
             customChain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
             foreach (var certPath in tlsConfig.CustomCaCertPaths)
             {
-                customChain.ChainPolicy.CustomTrustStore.Add(new X509Certificate2(certPath));
+                customChain.ChainPolicy.CustomTrustStore.Add(X509CertificateLoader.LoadCertificateFromFile(certPath));
             }
 
             foreach (var customCaCertificate in tlsConfig.CustomCaCertificates)

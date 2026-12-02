@@ -164,6 +164,23 @@ class CaptureTests(unittest.TestCase):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_release_target_rejects_runtimes_older_than_dotnet_10(self):
+        helper = Path(__file__).with_name("guard.py").resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp) / "ScyllaDB.Alternator.csproj"
+            for framework, expected_status in (("net8.0", 2), ("net9.0", 2), ("net10.0", 0)):
+                with self.subTest(framework=framework):
+                    project.write_text(
+                        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                        f'<TargetFramework>{framework}</TargetFramework>'
+                        '<PackageId>ScyllaDB.Alternator</PackageId>'
+                        '</PropertyGroup></Project>')
+                    result = subprocess.run(
+                        [sys.executable, str(helper), "check-target"], cwd=temp,
+                        env={**os.environ, "GITHUB_ACTIONS": "true"},
+                        capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, expected_status, result.stderr)
+
     def test_direct_guard_enforces_local_operator_policy_before_any_work(self):
         for command in (["check-user"], ["checkout-target"],
                         ["check-publication-target"],

@@ -84,6 +84,45 @@ namespace ScyllaDB.Alternator
             Assert.That(((X509Certificate2)socketsHttpHandler.SslOptions.ClientCertificates![0]).HasPrivateKey, Is.True);
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void AlternatorHttpClientFactoryAcceptsCustomCaCertificateFileTest(bool pem)
+        {
+            using var caCertificate = CreateSelfSignedCertificate("CN=alternator-ca-test", true);
+            using var serverCertificate = CreateIssuedCertificate("CN=alternator-server-test", caCertificate);
+            using var chain = new X509Chain();
+            var directory = Directory.CreateTempSubdirectory("alternator-ca-cert-").FullName;
+            try
+            {
+                var caPath = Path.Combine(directory, "ca.crt");
+                if (pem)
+                {
+                    File.WriteAllText(caPath, caCertificate.ExportCertificatePem());
+                }
+                else
+                {
+                    File.WriteAllBytes(caPath, caCertificate.Export(X509ContentType.Cert));
+                }
+
+                var tlsConfig = TlsConfig.builder()
+                    .withTrustSystemCaCerts(false)
+                    .withCaCertPath(caPath)
+                    .build();
+
+                var accepted = InvokeValidateCertificate(
+                    tlsConfig,
+                    serverCertificate,
+                    chain,
+                    SslPolicyErrors.RemoteCertificateChainErrors);
+
+                Assert.That(accepted, Is.True);
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
         [Test]
         public void AlternatorHttpClientFactoryAcceptsPreloadedCustomCaCertificateTest()
         {
@@ -679,7 +718,7 @@ namespace ScyllaDB.Alternator
             using var certificate = request.CreateSelfSigned(
                 DateTimeOffset.UtcNow.AddMinutes(-1),
                 DateTimeOffset.UtcNow.AddDays(1));
-            return new X509Certificate2(certificate.Export(X509ContentType.Pkcs12));
+            return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12), null);
         }
 
         private static X509Certificate2 CreateIssuedCertificate(string subjectName, X509Certificate2 issuer)
@@ -699,7 +738,7 @@ namespace ScyllaDB.Alternator
                 new DateTimeOffset(issuer.NotAfter).AddMinutes(-1),
                 serialNumber);
             using var certificateWithPrivateKey = certificate.CopyWithPrivateKey(rsa);
-            return new X509Certificate2(certificateWithPrivateKey.Export(X509ContentType.Pkcs12));
+            return X509CertificateLoader.LoadPkcs12(certificateWithPrivateKey.Export(X509ContentType.Pkcs12), null);
         }
 
         private static DefaultRequest CreateDefaultRequest(byte[] content = null!, Stream? contentStream = null)
@@ -765,7 +804,7 @@ namespace ScyllaDB.Alternator
                 .FirstOrDefault(candidate => candidate.NotBefore <= now && candidate.NotAfter >= now);
             return certificate == null
                 ? null
-                : new X509Certificate2(certificate.Export(X509ContentType.Cert));
+                : X509CertificateLoader.LoadCertificate(certificate.Export(X509ContentType.Cert));
         }
 
         private static void InvokeCompressRequest(GzipRequestPipelineHandler handler, IRequest? request)

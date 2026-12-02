@@ -483,7 +483,7 @@ class SigningTests(unittest.TestCase):
             shutil.copyfile(ROOT / "scripts/release/github_release.py", helper.with_name("github_release.py"))
             Path("ScyllaDB.Alternator.csproj").write_text(
                 '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
-                '<TargetFramework>net8.0</TargetFramework><PackageId>ScyllaDB.Alternator</PackageId>'
+                '<TargetFramework>net10.0</TargetFramework><PackageId>ScyllaDB.Alternator</PackageId>'
                 '<VersionPrefix>2.0.5</VersionPrefix></PropertyGroup></Project>\n')
             signing.run(["git", "add", "ScyllaDB.Alternator.csproj"])
             signing.run(["git", "-c", "user.name=Initial", "-c", "user.email=initial@example.invalid",

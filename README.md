@@ -10,6 +10,8 @@ The library does not replace the AWS SDK. `AlternatorDynamoDBClient.builder().Bu
 
 ## Add the Package
 
+Requires .NET 10 or later. Building this repository requires the .NET 10 SDK.
+
 ```sh
 dotnet add package ScyllaDB.Alternator
 ```
