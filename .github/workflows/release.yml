@@ -102,7 +102,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Install integration test tooling
-        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Validate selected release target
         run: python3 "$RUNNER_TEMP/release-policy/scripts/release/guard.py" check-target
