@@ -18,6 +18,7 @@ namespace ScyllaDB.Alternator
     using System.Net;
     using System.Net.Security;
     using System.Net.Sockets;
+    using System.Security.Authentication;
     using System.Security.Cryptography;
     using System.Security.Cryptography.X509Certificates;
     using System.Text;
@@ -31,6 +32,79 @@ namespace ScyllaDB.Alternator
     [Category("Unit")]
     public class RequestPipelineUnitTests
     {
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public async Task HttpHandlersRejectUntrustedCertificatesByDefaultTest(bool useSocketsHandler, bool trustAll)
+        {
+            var builder = AlternatorConfig.builder();
+            if (trustAll)
+            {
+                builder.withTlsConfig(TlsConfig.TrustAll());
+            }
+
+            var config = builder.build();
+            using var certificate = CreateSelfSignedCertificate("CN=localhost", false);
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var serverTask = Task.Run(async () =>
+            {
+                try
+                {
+                    using var connection = await listener.AcceptTcpClientAsync(cancellation.Token);
+                    using var stream = new SslStream(connection.GetStream());
+                    await stream.AuthenticateAsServerAsync(
+                        new SslServerAuthenticationOptions { ServerCertificate = certificate },
+                        cancellation.Token);
+                    var buffer = new byte[4096];
+                    if (await stream.ReadAsync(buffer, cancellation.Token) > 0)
+                    {
+                        await stream.WriteAsync(
+                            Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"),
+                            cancellation.Token);
+                    }
+                }
+                catch (AuthenticationException) when (!trustAll)
+                {
+                }
+                catch (IOException) when (!trustAll)
+                {
+                }
+            });
+
+            using HttpMessageHandler handler = useSocketsHandler
+                ? CreateAlternatorSocketsHttpHandler(config, value => value.UseProxy = false)
+                : CreateAlternatorHttpClientHandler(config.getTlsConfig(), 10, value => value.UseProxy = false);
+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
+            var endpoint = $"https://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}/";
+            try
+            {
+                if (trustAll)
+                {
+                    using var response = await client.GetAsync(endpoint);
+                    Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+                }
+                else
+                {
+                    var exception = await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync(endpoint));
+                    Assert.That(exception!.InnerException, Is.InstanceOf<AuthenticationException>());
+                }
+            }
+            finally
+            {
+                await cancellation.CancelAsync();
+                try
+                {
+                    await serverTask;
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+                {
+                }
+            }
+        }
+
         [Test]
         public void AlternatorHttpClientFactoryAppliesClientCertificateToHandlersTest()
         {

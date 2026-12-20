@@ -241,7 +241,7 @@ namespace ScyllaDB.Alternator
 
         public HelperOptionsBuilder WithTlsConfig(TlsConfig tlsConfig)
         {
-            this.options.TlsConfig = tlsConfig ?? TlsConfig.TrustAll();
+            this.options.TlsConfig = tlsConfig ?? TlsConfig.SystemDefault();
             return this;
         }
 

@@ -63,6 +63,24 @@ namespace ScyllaDB.Alternator
             Assert.That(options.StartImmediately, Is.False);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        [Category("Unit")]
+        public void HelperOptionsUsesSystemTlsByDefaultTest(bool explicitNull)
+        {
+            var builder = HelperOptionsBuilder.Create()
+                .WithInitialNodeUri(new Uri("https://127.0.0.1:8181"));
+            if (explicitNull)
+            {
+                builder.WithTlsConfig(null!);
+            }
+
+            var tls = builder.Build().TlsConfig;
+            Assert.That(tls.isTrustAllCertificates(), Is.False);
+            Assert.That(tls.isTrustSystemCaCerts(), Is.True);
+            Assert.That(tls.isVerifyHostname(), Is.True);
+        }
+
         [Test]
         [Category("Unit")]
         public void HelperOptionsBuilderThrowsWhenSeedUriNotSetTest()
