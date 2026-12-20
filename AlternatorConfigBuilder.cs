@@ -545,7 +545,7 @@ namespace ScyllaDB.Alternator
                 return this.tlsConfig;
             }
 
-            return TlsConfig.TrustAll();
+            return TlsConfig.SystemDefault();
         }
 
         private void ValidateScalarOptions()

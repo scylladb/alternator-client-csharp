@@ -95,6 +95,22 @@ namespace ScyllaDB.Alternator
             Assert.That(TlsConfig.systemDefault().isTlsSessionResumptionEnabled(), Is.True);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AlternatorConfigUsesSystemTlsByDefaultTest(bool explicitNull)
+        {
+            var builder = AlternatorConfig.builder();
+            if (explicitNull)
+            {
+                builder.withTlsConfig(null);
+            }
+
+            var tls = builder.build().getTlsConfig();
+            Assert.That(tls.isTrustAllCertificates(), Is.False);
+            Assert.That(tls.isTrustSystemCaCerts(), Is.True);
+            Assert.That(tls.isVerifyHostname(), Is.True);
+        }
+
         [Test]
         public void KeyRouteAffinityConfigSupportsJavaStyleBuilderAndReadOnlyMapTest()
         {
