@@ -1,26 +1,71 @@
 # Repository release signing
 
-## Workflow entry points
+## Releasing
 
-`Release` (`release.yml`) and `Release dry run` (`release-dry-run.yml`) share
-one workflow dispatch contract. Both accept only `release-version`: an
+Releases are published from a merged, version-only pull request. Nothing is pushed to
+`main`: the signed release commit is published through its tag.
+
+1. From a clean checkout of current `main`, generate the version change and push it
+   to a `release/VERSION` branch of this repository (not a fork):
+
+   ```sh
+   git fetch origin main
+   git switch -c release/2.0.5 origin/main
+   python3 scripts/release/release_pr.py prepare --version 2.0.5
+   git commit -am 'Release 2.0.5'
+   git push origin release/2.0.5
+   ```
+
+   This sets `VersionPrefix` and removes the `dev` `VersionSuffix` in
+   `ScyllaDB.Alternator.csproj`. Versions have no leading `v`, matching the NuGet
+   version and Git tag. They must not be below the development version.
+2. Open the pull request against `main`. Keep exactly one commit. **Release PR**
+   (`release-pr.yml`) recomputes the change from the base revision and rejects any
+   other difference. On that exact commit, without release credentials, it checks the
+   unused tag and release blockers, runs the release helper tests, build, formatting,
+   unit, cluster infrastructure and integration tests, and packs and installs the
+   package.
+3. After approval and a successful **Release PR validation** job, use **Squash and
+   merge**. `main` requires signed commits, which GitHub's rebase merge does not
+   create. If `main` advanced, update the branch and let validation run again first.
+4. The merge starts **Release** (`release.yml`). Its `handoff` job checks the PR, the
+   exact merged source and the successful validation of that PR head. The `build` job
+   builds the packages from that source without credentials. The `release` job waits
+   for approval of environment `release`, repeats the handoff checks on a fresh
+   runner, signs, and publishes.
+5. Reopen development with an ordinary pull request:
+
+   ```sh
+   git fetch origin main
+   git switch -c reopen-development origin/main
+   python3 scripts/release/release_pr.py prepare-next --version 2.0.6-dev
+   git commit -am 'Start 2.0.6 development'
+   ```
+
+   The next release PR is refused until this has merged. After a prerelease such as
+   `2.1.0-rc.1`, reopen `2.1.0-dev`.
+
+If a merged release never started publishing, dispatch **Release** from `main` with
+the PR number: `gh workflow run release.yml --ref main -f pr=123`. Do not use this
+after a NuGet upload may have started; see the recovery steps below.
+
+## Dry run
+
+`Release dry run` (`release-dry-run.yml`) accepts only `release-version`: an
 optional string such as `v1.1.0`, defaulting to an empty string. Empty selects the
 next patch after the highest stable root Git tag; prerelease and nested tags do
 not affect selection. This repository historically uses unprefixed NuGet tags;
 selection recognizes both `2.0.5` and `v2.0.5`, while NuGet and prepared release
 history retain the native unprefixed version. A repository without stable tags
-uses the project's `VersionPrefix` for its first release. An explicit input still
-overrides automatic selection. Existing versions fail
-before build or signing.
+uses the project's `VersionPrefix`. Existing versions fail before build.
 
-Both workflows run only from `main`, serialize through `repository-release`,
-validate the dispatch SHA, and run helper tests, build, formatting, unit tests,
-cluster infrastructure tests, integration tests, packaging, and installation checks.
-`Release dry run` uploads unsigned package previews and sanitized logs. It has no
+It runs only from `main`, shares the `repository-release` concurrency group with the
+`release` job, validates the dispatch SHA, and runs helper tests, build, formatting,
+unit tests, cluster infrastructure tests, integration tests, packaging, and
+installation checks. It uploads unsigned package previews and sanitized logs. It has no
 release environment, signing secrets, NuGet token, OIDC permission, remote Git
 updates, or package uploads. It records the selected version and preview result
-in the Actions summary. `Release` retains the protected signing/publication job
-and NuGet trusted publishing described below.
+in the Actions summary.
 
 The former `dry-run`, `skip-tests`, `target-tag`, and `next-version` workflow
 inputs are removed. Use `Release dry run` for preview; local Make overrides
@@ -76,18 +121,15 @@ For maintainer-driven release preparation:
 export RELEASE_GPG_PRIVATE_KEY_FILE=/private/path/signing-private.asc
 export RELEASE_GPG_PASSPHRASE_FILE=/private/path/passphrase.txt
 export RELEASE_VERSION=X.Y.Z
-# Optional: otherwise the next patch version is used.
-export RELEASE_NEXT_VERSION=X.Y.N
 make release-dry-run
 ```
 
 `release-prepare` runs `release-build`, `release-history`, then `release-sign`.
-Building first plans version-only Git trees without changing the checkout. It performs the
+Building first plans the version-only Git tree without changing the checkout. It performs the
 existing build, formatting, unit-test, package, and installation checks; set
 `RELEASE_SKIP_TESTS=true` to skip project tests while retaining build, formatting,
 packaging, and installation checks. `RELEASE_VERSION` optionally overrides the NuGet
-version and release tag. `RELEASE_NEXT_VERSION` selects the next numeric version;
-the development commit adds the NuGet suffix `dev`. Build metadata in release
+version and release tag. Build metadata in release
 versions, conditional project versions, and competing `Version`/`PackageVersion`
 properties are unsupported. Unsupported targets fail before building or importing keys.
 Package tooling receives neither release credential values/file paths nor session
@@ -98,22 +140,23 @@ Each release build removes old `.nupkg`, `.nupkg.asc`, `SHA256SUMS`, and
 `SHA256SUMS.asc` outputs from `PACKAGE_OUTPUT_DIR` before creating new packages.
 Other files in the output directory are preserved.
 
-`release-history` creates a signed release commit, a signed annotated tag named
-exactly after the release version (for example `2.0.6`), and a signed development
-commit (for example `2.0.7-dev`). Trusted Git plumbing creates these objects without
+`release-history` creates a signed release commit and a signed annotated tag named
+exactly after the release version (for example `2.0.6`). Trusted Git plumbing creates
+these objects without
 running project code or Git hooks. The original checkout and `HEAD` remain unchanged;
-the prepared development commit is available at `refs/heads/release-prepared/VERSION`.
+the prepared release commit is available at `refs/heads/release-prepared/VERSION`.
 All signing still goes through the scoped signing helper and pinned subkey.
 
-`release-history.json` records the original baseline, versioned source trees, commit
-IDs, and tag. Verification independently reconstructs the expected version-only
-trees from the baseline, requires exactly the two new commits with the expected
-parents, verifies both signatures and the annotated tag, and checks its target.
+`release-history.json` records the original baseline, versioned source tree, commit
+ID, and tag. Verification independently reconstructs the expected version-only
+tree from the baseline, requires exactly one new commit with the expected
+parent, verifies its signature and the annotated tag, and checks its target.
 The manifest is signed alongside the packages. `release-history.bundle` retains
 the Git objects and refs for independent inspection, including dry runs and historical
 releases. The signed checksums cover the bundle, manifest, and complete package set.
-The packages' source revision remains the validation baseline; the manifest links
-that baseline to the version-only release commit without rebuilding after approval.
+The packages' source revision is the merged pull request's commit on `main`, whose
+source equals the signed release commit; the manifest links their common parent to the
+release commit without rebuilding after approval.
 
 `release-sign` verifies prepared history, generates `SHA256SUMS`, then signs and
 verifies the packages, manifest, and checksums in one batch.
@@ -130,44 +173,37 @@ the exact complete package set and version before uploading anything.
 NuGet receives the temporary credential through its required CLI option inside the
 helper; Make never expands or prints its value. In Actions, validation, tests,
 packaging, and installation checks finish before protected approval is requested.
-The validation job has no release environment, signing secrets, publishing token, or
-OIDC permission. It always runs the trusted release helper tests from the workflow
-revision, without skipping project tests in Actions. It preserves the current Makefile,
-signing helper, log guard, and certificate outside the checkout before selecting an older release target. Local `RELEASE_TARGET_TAG` controls remain available for historical rehearsal; a branch selects its tip and a tag selects its preceding commit. Existing tags remain untouched. Historical preparation and dry runs need
+The validation and build jobs have no release environment, signing secrets, publishing
+token, or OIDC permission. Validation always runs the release helper tests of the exact
+revision, without skipping project tests in Actions. The build job and the dry run preserve the current Makefile,
+signing helper, log guard, and certificate outside the checkout before selecting the release source. Local `RELEASE_TARGET_TAG` controls remain available for historical rehearsal; a branch selects its tip and a tag selects its preceding commit. Existing tags remain untouched. Historical preparation and dry runs need
 a new unused version; they must not replace the selected tag or another published
-tag. New NuGet package publication is supported only from `main`. A non-main
-publication request is rejected before target checkout or release preparation;
+tag. New NuGet package publication is supported only from `main`;
 the directly callable publisher also requires the validated `main` source.
 Selected targets must retain the .NET 10 `ScyllaDB.Alternator` package project policy.
 Always invoke the preserved Makefile with `make -f` after changing revisions; the
 checkout helper no longer overwrites historical files or deletes local tags.
-Validation records the exact selected commit SHA and the original branch or tag ref
-and object SHA as job outputs. For `main`, the selected commit must equal the workflow
-launch SHA; if `main` advanced before checkout, validation stops before building.
-A dependent release job runs on a fresh runner with the protected `release`
-environment. It checks out release tools at the immutable workflow revision
-(`github.sha`) and downloads only the exact validated package artifact by ID from
-this workflow run. It independently fetches the recorded source SHA and reconstructs
+The build job checks out the merged commit and requires its source tree to equal the one
+the handoff verified. The protected release job runs on a fresh runner. It checks out
+release tools at the immutable workflow revision
+(`github.sha`) and downloads only the exact package artifact by ID from
+this workflow run. It starts from the parent of the merged commit and reconstructs
 the release plan using tools preserved from the workflow revision. The release tree
-must match validation's tree output. Package bytes are treated as data: this runner
-never restores, builds, tests, installs, or executes selected-target code. It creates
-and verifies signed history, signs the unchanged packages, rechecks release blockers,
+must match the merged pull request. Package bytes are treated as data: this runner
+never restores, builds, tests, installs, or executes project code. It creates
+and verifies signed history, requires the tag to hold exactly the merged source, signs
+the unchanged packages, rechecks release blockers,
 then publishes. The separate `Release dry run` workflow never enters this signing job; it builds unsigned packages with read-only permissions and requires no release credentials or deployment approval.
-Before importing signing credentials, the release job checks the recorded source
-ref through GitHub's API. A changed or missing branch or tag stops the run, and requires new validation. Publication repeats this check before
-requesting a NuGet token. These checks compare the original ref without selecting
-new source or rebuilding packages. Historical tag targets retain their recorded
-preceding commit, and moving the tag cannot switch the approved package bytes.
-Artifact names include the run attempt; release-only reruns reuse the validation
+Before importing signing credentials, and again before
+requesting a NuGet token, the release job requires through GitHub's API that the
+release tag does not exist. `main` may advance meanwhile without affecting the release.
+Artifact names include the run attempt; release-only reruns reuse the build
 output ID and pass through the protected environment again. Local preparation still builds
 and signs on the same machine; its scopes prevent direct credential inheritance,
 but do not protect against arbitrary same-user persistence.
 
-After successful NuGet publication, a non-dry-run release targeting `main` pushes
-the verified development commit to `refs/heads/main` and the signed tag together.
-The push uses an explicit destination, an atomic ref update, and a lease requiring
-remote `main` to equal the original baseline. A concurrently advanced or rewritten
-branch, existing tag, or rejected ref leaves both remote refs unchanged. Git pushes
+After successful NuGet publication, the release job pushes only the signed tag, never
+`main`. An existing remote tag is not replaced. Git pushes
 disable hooks. Historical dry runs retain history in the artifact without publishing
 packages or remote refs. Local preparation leaves refs local; `release-push-history` is a separate,
 explicit operation. The workflow's Git token has write permission only in the
@@ -224,13 +260,13 @@ push treats version conflicts as warnings and continues with other packages.
 NuGet publication and Git publication cannot form one transaction. If NuGet succeeded
 but the final Git push failed, preserve the retained signed package and history
 artifacts, inspect both destinations, and reconcile the verified history before
-starting a new release. Do not force a tag, rewrite the advanced branch, or assume
+starting a new release. Do not force a tag or assume
 a rebuilt duplicate package is the originally published package.
 
 If GitHub release-note creation fails after the package and signed history were
 published, use the protected **Recover GitHub release notes** workflow with the
 original release run ID and artifact attempt. It downloads the retained artifact
-as data, verifies the signed manifest and both signed history commits and tag with
+as data, verifies the signed manifest and the signed release commit and tag with
 the pinned public certificate, and compares the exact tag object with GitHub.
 Only a missing GitHub release is created; an existing published release is left
 unchanged and drafts are rejected. Recovery does not build, sign, publish packages,
@@ -286,7 +322,7 @@ controls deployment approval, reviewer selection, self-review, administrator byp
 and allowed launch refs through repository settings. Release tooling uses those
 settings without imposing a specific reviewer or protection-rule configuration.
 The release and recovery jobs declare this environment. Release approval follows
-successful validation and covers signing and NuGet publication on a separate runner.
+the credential-free build and covers signing and NuGet publication on a separate runner.
 YAML alone does not configure these protections or provision secrets. The release
 workflow and source checks continue to require `main` for new package publication.
 
@@ -324,13 +360,14 @@ separate-workspace signing of unchanged package data with trusted tools,
 unsigned/tampered/incompletely listed publication inputs, pinned signer and revocation
 and expiry checks, matching `GOODSIG`/`VALIDSIG` records, post-use protection checks,
 cleanup failures, cancellation, and sanitized output. Source checks use temporary Git
-repositories and a bare remote, substituting GitHub's ref API to cover branch
-advancement, moved historical tags, invalid metadata, and dispatch-SHA consistency.
+repositories and a bare remote, substituting GitHub's ref API to cover published
+tags, advanced branches, historical tags, and dispatch-SHA consistency.
 The `Release signing` PR CI workflow includes both signing and guard tests.
-Signed-history tests verify both commits and the tag, reject unsigned development
-commits and lightweight tags, and exercise the actual atomic push against temporary
-bare remotes from a detached checkout without an upstream. They cover advanced
-remote branches, existing remote tags, and disabled Git hooks.
+Signed-history tests verify the release commit and the tag, reject unsigned
+commits, extra commits and lightweight tags, and exercise the actual tag push against
+temporary bare remotes from a detached checkout without an upstream. They cover advanced
+remote branches, existing remote tags, and disabled Git hooks. Release PR tests
+exercise version changes, merged-source checks, and stale or unvalidated pull requests.
 
 A full C# rehearsal uses the real .NET SDK to pack and install the package and then
 signs/verifies its bytes and prepared history with disposable keys via

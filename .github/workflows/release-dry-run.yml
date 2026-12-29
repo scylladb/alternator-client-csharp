@@ -87,7 +87,6 @@ jobs:
       - name: Build and check release artifacts
         env:
           RELEASE_VERSION: ${{ steps.plan.outputs.version }}
-          RELEASE_NEXT_VERSION: ${{ steps.plan.outputs.next-version }}
           RELEASE_EXPECTED_TREE: ${{ steps.plan.outputs.release-tree }}
         run: make -f "$RUNNER_TEMP/release-policy/Makefile" release-build
 

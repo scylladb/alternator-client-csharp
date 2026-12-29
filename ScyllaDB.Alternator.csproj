@@ -10,6 +10,7 @@
         <NoWarn>$(NoWarn);CS1591;SA0001;SA1600;SA1518</NoWarn>
         <PackageId>ScyllaDB.Alternator</PackageId>
         <VersionPrefix>2.0.5</VersionPrefix>
+        <VersionSuffix>dev</VersionSuffix>
         <Authors>ScyllaDB</Authors>
         <Company>ScyllaDB</Company>
         <Description>Scylla Alternator client-side load balancing for the AWS SDK DynamoDB client.</Description>

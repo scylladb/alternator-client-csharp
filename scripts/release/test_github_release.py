@@ -32,6 +32,7 @@ class GitHubReleaseTests(unittest.TestCase):
             {'body': 'Filtered notes'}, {},
         ]).start()
         self.request = patch.object(github_release.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, 'HTTP/2.0 404 Not Found\r\n', '')).start()
+        self.previous = patch.object(github_release, 'previous_tag', return_value='2.0.4').start()
         self.addCleanup(patch.stopall)
 
     def test_creates_only_after_exact_remote_tag_and_uses_filter_config(self):
@@ -40,9 +41,16 @@ class GitHubReleaseTests(unittest.TestCase):
         self.assertEqual(self.api.call_args_list[1].args,
                          ('repos/scylladb/alternator-client-csharp/releases?per_page=100', '--paginate', '--slurp'))
         self.assertIn('configuration_file_path=.github/release.yml', self.api.call_args_list[2].args)
+        self.previous.assert_called_once_with('2.0.5')
+        self.assertIn('previous_tag_name=2.0.4', self.api.call_args_list[2].args)
         self.assertIn('body=Filtered notes', self.api.call_args_list[3].args)
         self.assertIn('prerelease=false', self.api.call_args_list[3].args)
         self.assertIn('make_latest=legacy', self.api.call_args_list[3].args)
+
+    def test_first_release_omits_the_previous_tag(self):
+        self.previous.return_value = None
+        github_release.publish()
+        self.assertFalse(any('previous_tag_name' in arg for arg in self.api.call_args_list[2].args))
 
     def test_preserves_existing_release(self):
         existing = {'tag_name': '2.0.5', 'draft': False, 'published_at': '2026-10-25T00:00:00Z'}
@@ -133,7 +141,7 @@ class GitHubReleaseTests(unittest.TestCase):
     def test_workflow_retains_trusted_helper_and_gates_publication(self):
         workflow = (ROOT / '.github/workflows/release.yml').read_text()
         self.assertEqual(workflow.count('scripts/release/github_release.py scripts/release/publisher.asc'), 2)
-        history = workflow.index('      - name: Publish verified release history')
+        history = workflow.index('      - name: Publish verified release tag')
         create = workflow.index('      - name: Create GitHub release with filtered generated notes')
         self.assertLess(history, create)
         self.assertLess(workflow.index('      - name: Validate GitHub release source before publication'),

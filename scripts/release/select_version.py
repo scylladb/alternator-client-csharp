@@ -43,7 +43,7 @@ def main():
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as output:
                 output.write(f"## Release: v{version}\n\n"
                              f"NuGet package and tag: `{version}`. Signed history and package artifacts retained.\n\n")
-                for key in ("baseline", "release-commit", "development-commit"):
+                for key in ("baseline", "release-commit"):
                     commit = values[key]
                     if not re.fullmatch(r"[0-9a-f]{40}", commit):
                         raise signing.SigningError("Invalid release commit.")
