@@ -34,7 +34,13 @@ def preserve_release(existing, tag):
     print('Published GitHub release already exists; preserving its notes and assets.')
 
 
-def publish(manifest=None, expected=None):
+def previous_tag(tag):
+    # Release commits are reachable only through tags, so GitHub cannot infer the previous one.
+    import release_pr
+    return release_pr.previous_tag(tag)
+
+
+def publish(manifest=None, expected=None, previous=None):
     repository = os.environ['GITHUB_REPOSITORY']
     if manifest is None:
         manifest = json.loads((Path(os.environ['PACKAGE_OUTPUT_DIR']) / 'release-history.json').read_text())
@@ -44,6 +50,7 @@ def publish(manifest=None, expected=None):
     if expected is None:
         validate_source()
         expected = run('git', 'rev-parse', '--verify', 'refs/tags/' + tag)
+        previous = previous_tag(tag)
     if not re.fullmatch(r'[0-9a-f]{40}', expected):
         raise ValueError('Invalid authoritative tag identity')
     remote = api(f'repos/{repository}/git/ref/tags/{quote(tag, safe="")}')
@@ -73,7 +80,8 @@ def publish(manifest=None, expected=None):
         return
     # Use the shared omission label when GitHub generates release notes.
     notes = api(f'repos/{repository}/releases/generate-notes', '-X', 'POST',
-                '-f', 'tag_name=' + tag, '-f', 'configuration_file_path=.github/release.yml')
+                '-f', 'tag_name=' + tag, '-f', 'configuration_file_path=.github/release.yml',
+                *(['-f', 'previous_tag_name=' + previous] if previous else []))
     api(f'repos/{repository}/releases', '-X', 'POST', '-f', 'tag_name=' + tag,
         '-f', 'name=' + tag, '-f', 'body=' + notes['body'],
         '-F', 'prerelease=' + str('-' in tag).lower(), '-f', 'make_latest=legacy')
@@ -98,6 +106,8 @@ def recover():
     tag = values['tag']
     if not re.fullmatch(VERSION, tag):
         raise ValueError('Invalid recovery version tag')
+    # The bundle holds only this release; earlier tags come from the trusted checkout.
+    previous = previous_tag(tag)
     original = Path.cwd()
     with tempfile.TemporaryDirectory(prefix='github-release-recovery-') as directory:
         try:
@@ -118,7 +128,7 @@ def recover():
                 else:
                     os.environ['PACKAGE_OUTPUT_DIR'] = previous_output
             expected = run('git', 'rev-parse', '--verify', 'refs/tags/' + tag)
-            publish(verified, expected)
+            publish(verified, expected, previous)
         finally:
             os.chdir(original)
 

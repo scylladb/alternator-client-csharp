@@ -59,13 +59,14 @@ class VersionSelection(unittest.TestCase):
                 select_version.select(value, tags)
 
     def test_workflow_contract_and_unsigned_preview(self):
-        for file, description in [('release.yml', 'release'), ('release-dry-run.yml', 'preview')]:
-            workflow = (ROOT / '.github/workflows' / file).read_text()
-            inputs = workflow.split('    inputs:\n')[1].split('\npermissions:')[0]
-            self.assertEqual(inputs, "      release-version:\n"
-                             f"        description: 'Version to {description}, e.g. v1.1.0; leave empty for the next patch or project version if no stable tags exist'\n"
-                             "        required: false\n        type: string\n        default: ''\n")
-            self.assertIn('concurrency:\n  group: repository-release\n  cancel-in-progress: false', workflow)
+        workflow = (ROOT / '.github/workflows/release-dry-run.yml').read_text()
+        inputs = workflow.split('    inputs:\n')[1].split('\npermissions:')[0]
+        self.assertEqual(inputs, "      release-version:\n"
+                         "        description: 'Version to preview, e.g. v1.1.0; leave empty for the next patch or project version if no stable tags exist'\n"
+                         "        required: false\n        type: string\n        default: ''\n")
+        self.assertIn('concurrency:\n  group: repository-release\n  cancel-in-progress: false', workflow)
+        release = (ROOT / '.github/workflows/release.yml').read_text()
+        self.assertIn('    concurrency:\n      group: repository-release\n      cancel-in-progress: false', release)
         preview = (ROOT / '.github/workflows/release-dry-run.yml').read_text()
         for forbidden in ('secrets.', 'environment:', 'contents: write', 'id-token:', 'NuGet/login',
                           ' release-sign\n', ' release-history\n', ' release-push\n', 'check-environment'):

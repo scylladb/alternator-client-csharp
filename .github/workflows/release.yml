@@ -1,86 +1,87 @@
 name: Release
 
+# Publishes a merged release/VERSION pull request. See scripts/release/SIGNING.md.
 on:
+  push:
+    branches: [main]
+    paths: [ScyllaDB.Alternator.csproj]
   workflow_dispatch:
     inputs:
-      release-version:
-        description: 'Version to release, e.g. v1.1.0; leave empty for the next patch or project version if no stable tags exist'
-        required: false
+      pr:
+        description: 'Merged release PR number, to recover a release that did not start publishing'
+        required: true
         type: string
-        default: ''
 
 permissions:
   contents: read
 
-concurrency:
-  group: repository-release
-  cancel-in-progress: false
-
 jobs:
-  validate:
-    if: github.ref == 'refs/heads/main'
-    name: Validate and build
+  handoff:
+    name: Verify merged release PR
+    if: github.repository == 'scylladb/alternator-client-csharp' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
 
     permissions:
       actions: read
       contents: read
-      issues: read
+      pull-requests: read
 
     outputs:
-      package-artifact-id: ${{ steps.packages.outputs.artifact-id }}
-      source-sha: ${{ steps.source.outputs.source-sha }}
-      source-ref: ${{ steps.source.outputs.source-ref }}
-      source-ref-sha: ${{ steps.source.outputs.source-ref-sha }}
-      release-version: ${{ steps.plan.outputs.version }}
-      next-version: ${{ steps.plan.outputs.next-version }}
-      release-tree: ${{ steps.plan.outputs.release-tree }}
-
-    env:
-      PYTHONDONTWRITEBYTECODE: '1'
-      IS_CICD: 1
-      RELEASE_SKIP_TESTS: false
-      RELEASE_VERSION: ${{ inputs.release-version }}
-      RELEASE_TARGET_TAG: main
-      MAKEFILE_PATH: ${{ github.workspace }}
+      release: ${{ steps.landing.outputs.release }}
+      version: ${{ steps.landing.outputs.version }}
+      base: ${{ steps.landing.outputs.base }}
+      tree: ${{ steps.landing.outputs.tree }}
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout release tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select release version
-        run: python3 scripts/release/select_version.py
-
-      - name: Reject non-main package publication before preparation
-        run: python3 scripts/release/guard.py check-publication-target
-
-      - name: Test trusted release helpers
-        run: make test-release-signing
-
-      - name: Block release with open release blockers
+      - name: Verify the merged PR and its successful validation
+        id: landing
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          blocker=$(gh issue list \
-            --repo "$GITHUB_REPOSITORY" \
-            --state open \
-            --label release-blocker \
-            --limit 1 \
-            --json title,url \
-            --jq '.[0] // empty')
-          if [[ -n "$blocker" ]]; then
-            blocker_title=$(jq -r '.title' <<< "$blocker")
-            blocker_url=$(jq -r '.url' <<< "$blocker")
-            echo "Release blocked by open release blocker:"
-            echo "${blocker_title} (${blocker_url})"
-            exit 1
-          fi
+          RELEASE_PR: ${{ inputs.pr }}
+        run: python3 scripts/release/release_pr.py handoff "$RUNNER_TEMP/landed"
+
+      - name: Retain the verified release identity
+        if: steps.landing.outputs.release == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-landed
+          path: ${{ runner.temp }}/landed/
+          if-no-files-found: error
+
+  build:
+    name: Build packages
+    needs: handoff
+    if: needs.handoff.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    outputs:
+      package-artifact-id: ${{ steps.packages.outputs.artifact-id }}
+
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      IS_CICD: 1
+      # The release PR ran every test on this exact source.
+      RELEASE_SKIP_TESTS: true
+      RELEASE_VERSION: ${{ needs.handoff.outputs.version }}
+      RELEASE_EXPECTED_TREE: ${{ needs.handoff.outputs.tree }}
+      MAKEFILE_PATH: ${{ github.workspace }}
+
+    steps:
+      - name: Checkout trusted release tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Preserve repository signing policy
         run: |
@@ -89,73 +90,60 @@ jobs:
           cp Makefile "$RUNNER_TEMP/release-policy/"
           cp scripts/release/signing.py scripts/release/guard.py scripts/release/history.py scripts/release/github_release.py scripts/release/publisher.asc "$RUNNER_TEMP/release-policy/scripts/release/"
 
-      - name: Checkout selected release target
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download the verified release identity
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
+          name: release-landed
+          path: ${{ runner.temp }}/landed
+
+      - name: Checkout the merged release source
+        run: |
+          git -c core.hooksPath=/dev/null checkout --detach "$(jq -er .landed "$RUNNER_TEMP/landed/release.json")"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$RELEASE_EXPECTED_TREE"
 
       - name: Set up .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: 10.0.x
 
-      - name: Install integration test tooling
-        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
-
-      - name: Validate selected release target
-        run: python3 "$RUNNER_TEMP/release-policy/scripts/release/guard.py" check-target
-
-      - name: Record selected release source
-        id: source
-        run: python3 "$RUNNER_TEMP/release-policy/scripts/release/guard.py" record-source >> "$GITHUB_OUTPUT"
-
-      - name: Plan release versions and source tree
-        id: plan
-        run: python3 "$RUNNER_TEMP/release-policy/scripts/release/history.py" plan >> "$GITHUB_OUTPUT"
-
       - name: Restore
         run: python3 "$RUNNER_TEMP/release-policy/scripts/release/guard.py" run dotnet restore ScyllaDB.Alternator.sln --verbosity minimal
 
       - name: Build and check release artifacts
-        env:
-          RELEASE_VERSION: ${{ steps.plan.outputs.version }}
-          RELEASE_NEXT_VERSION: ${{ steps.plan.outputs.next-version }}
-          RELEASE_EXPECTED_TREE: ${{ steps.plan.outputs.release-tree }}
         run: make -f "$RUNNER_TEMP/release-policy/Makefile" release-build
 
-      - name: Run infrastructure and integration tests
-        timeout-minutes: 25
-        run: python3 "$RUNNER_TEMP/release-policy/scripts/release/guard.py" run make test-infrastructure test-integration
-
-      - name: Upload validated packages
+      - name: Upload release packages
         id: packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: validated-packages-${{ github.run_attempt }}
+          name: release-packages-${{ github.run_attempt }}
           path: nupkgs/*.nupkg
           if-no-files-found: error
 
-      - name: Upload sanitized validation logs
+      - name: Upload sanitized build logs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: validation-logs-${{ github.run_attempt }}
+          name: build-logs-${{ github.run_attempt }}
           path: /tmp/alternator-release-logs/*.log
 
   release:
     name: Sign and release
-    needs: validate
-    if: github.ref == 'refs/heads/main' && needs.validate.result == 'success'
+    needs: [handoff, build]
+    if: needs.handoff.outputs.release == 'true'
     runs-on: ubuntu-latest
     environment: release
+    # Serialize only credentialed work; ordinary pushes must not displace a waiting release.
+    concurrency:
+      group: repository-release
+      cancel-in-progress: false
     timeout-minutes: 30
 
     permissions:
       actions: read
       contents: write
       issues: read
+      pull-requests: read
       id-token: write
 
     env:
@@ -163,13 +151,10 @@ jobs:
       IS_CICD: 1
       MAKEFILE_PATH: ${{ github.workspace }}
       PACKAGE_OUTPUT_DIR: ${{ github.workspace }}/nupkgs
-      RELEASE_SOURCE_SHA: ${{ needs.validate.outputs.source-sha }}
-      RELEASE_SOURCE_REF: ${{ needs.validate.outputs.source-ref }}
-      RELEASE_SOURCE_REF_SHA: ${{ needs.validate.outputs.source-ref-sha }}
-      RELEASE_BASE_COMMIT: ${{ needs.validate.outputs.source-sha }}
-      RELEASE_VERSION: ${{ needs.validate.outputs.release-version }}
-      RELEASE_NEXT_VERSION: ${{ needs.validate.outputs.next-version }}
-      RELEASE_EXPECTED_TREE: ${{ needs.validate.outputs.release-tree }}
+      RELEASE_SOURCE_REF: heads/main
+      RELEASE_BASE_COMMIT: ${{ needs.handoff.outputs.base }}
+      RELEASE_VERSION: ${{ needs.handoff.outputs.version }}
+      RELEASE_EXPECTED_TREE: ${{ needs.handoff.outputs.tree }}
 
     steps:
       - name: Checkout trusted release tools
@@ -184,21 +169,30 @@ jobs:
           mkdir -p "$RUNNER_TEMP/release-policy/scripts/release"
           chmod 700 "$RUNNER_TEMP/release-policy"
           cp Makefile "$RUNNER_TEMP/release-policy/"
-          cp scripts/release/signing.py scripts/release/guard.py scripts/release/history.py scripts/release/github_release.py scripts/release/publisher.asc "$RUNNER_TEMP/release-policy/scripts/release/"
+          cp scripts/release/release_pr.py scripts/release/release_project.py scripts/release/signing.py scripts/release/guard.py scripts/release/history.py scripts/release/github_release.py scripts/release/publisher.asc "$RUNNER_TEMP/release-policy/scripts/release/"
 
-      - name: Fetch validated source without executing project code
-        run: |
-          [[ "$RELEASE_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          git fetch --no-tags origin "$RELEASE_SOURCE_SHA"
-          git -c core.hooksPath=/dev/null checkout --detach "$RELEASE_SOURCE_SHA"
+      - name: Download the verified release identity
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-landed
+          path: ${{ runner.temp }}/landed
+
+      - name: Reverify the merged PR and its validation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PR: ${{ inputs.pr }}
+        run: python3 scripts/release/release_pr.py publish-input "$RUNNER_TEMP/landed"
+
+      - name: Start from the parent of the merged commit
+        run: git -c core.hooksPath=/dev/null checkout --detach "$RELEASE_BASE_COMMIT"
 
       - name: Reconstruct validated release plan
         run: python3 "$RUNNER_TEMP/release-policy/scripts/release/history.py" plan
 
-      - name: Download validated packages as data
+      - name: Download release packages as data
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          artifact-ids: ${{ needs.validate.outputs.package-artifact-id }}
+          artifact-ids: ${{ needs.build.outputs.package-artifact-id }}
           path: nupkgs
           merge-multiple: true
 
@@ -207,12 +201,12 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Check validated source before signing
+      - name: Check unused release tag before signing
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 "$RUNNER_TEMP/release-policy/scripts/release/guard.py" check-source
+        run: python3 "$RUNNER_TEMP/release-policy/scripts/release/guard.py" check-tag
 
-      - name: Prepare signed release commits and tag
+      - name: Prepare signed release commit and tag
         id: history
         env:
           RELEASE_GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
@@ -221,6 +215,9 @@ jobs:
 
       - name: Verify prepared history with public key only
         run: make -f "$RUNNER_TEMP/release-policy/Makefile" release-verify-history
+
+      - name: Require the tag to match the merged PR
+        run: python3 "$RUNNER_TEMP/release-policy/scripts/release/release_pr.py" verify-tags "$RELEASE_VERSION" "$RELEASE_BASE_COMMIT" "$RELEASE_EXPECTED_TREE"
 
       - name: Sign and verify NuGet packages and checksums
         env:
@@ -248,10 +245,10 @@ jobs:
             exit 1
           fi
 
-      - name: Check validated source before publication
+      - name: Check unused release tag before publication
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 "$RUNNER_TEMP/release-policy/scripts/release/guard.py" check-source
+        run: python3 "$RUNNER_TEMP/release-policy/scripts/release/guard.py" check-tag
 
       - name: Validate GitHub release source before publication
         run: python3 "$RUNNER_TEMP/release-policy/scripts/release/github_release.py" check-source
@@ -267,8 +264,13 @@ jobs:
           NUGET_PUBLISH_TOKEN: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
         run: make -f "$RUNNER_TEMP/release-policy/Makefile" release-push
 
-      - name: Publish verified release history
-        run: make -f "$RUNNER_TEMP/release-policy/Makefile" release-push-history
+      # The signed release commit is published through its tag; main is not pushed.
+      - name: Publish verified release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          make -f "$RUNNER_TEMP/release-policy/Makefile" release-push-history
 
       - name: Create GitHub release with filtered generated notes
         id: publication

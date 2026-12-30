@@ -183,8 +183,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_direct_guard_enforces_local_operator_policy_before_any_work(self):
         for command in (["check-user"], ["checkout-target"],
-                        ["check-publication-target"],
-                        ["check-target"], ["record-source"], ["check-source"],
+                        ["check-target"], ["record-source"], ["check-tag"],
                         ["run", "unused"], ["publish"]):
             for actor, triggering in (("other", ""), ("scylladb-publisher", "other"), ("", "")):
                 with self.subTest(command=command, actor=actor, triggering=triggering), \
@@ -222,21 +221,6 @@ class PolicyTests(unittest.TestCase):
                 verify.assert_not_called()
                 publish.assert_not_called()
 
-    def test_early_publication_target_command_rejects_historical_sources(self):
-        helper = Path(__file__).with_name("guard.py")
-        for target, code in (("main", 0), ("2.0.5", 2), ("release/2.0", 2)):
-            with self.subTest(target=target):
-                env = {**os.environ, "GITHUB_ACTIONS": "true", "RELEASE_TARGET_TAG": target}
-                result = subprocess.run([sys.executable, str(helper), "check-publication-target"],
-                                        env=env, capture_output=True, text=True, timeout=10)
-                self.assertEqual(result.returncode, code)
-        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
-        early = workflow.index("Reject non-main package publication before preparation")
-        self.assertNotIn("inputs.dry-run", workflow)
-        self.assertLess(early, workflow.index("Checkout selected release target"))
-        self.assertLess(early, workflow.index("Plan release versions and source tree"))
-        self.assertLess(early, workflow.index("Authenticate NuGet trusted publisher"))
-
     def test_workflow_uses_oidc_only_for_publication(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
         self.assertIn("      id-token: write\n", workflow)
@@ -252,68 +236,94 @@ class PolicyTests(unittest.TestCase):
         self.assertLess(workflow.index("Recheck for open release blockers"),
                         workflow.index("Authenticate NuGet trusted publisher"))
 
-    def test_validation_precedes_protected_release_and_transfers_only_package_data(self):
+    @staticmethod
+    def steps(job):
+        return {block.split("\n", 1)[0]: block.split("\n", 1)[1] for block in job.split("      - name: ")[1:]}
+
+    def test_release_pr_validation_runs_every_check_without_credentials(self):
+        text = (Path(__file__).resolve().parents[2] / ".github/workflows/release-pr.yml").read_text()
+        self.assertIn("on:\n  pull_request:\n", text)
+        for forbidden in ("environment:", "secrets.", "write", "id-token:", "NuGet/login", "continue-on-error",
+                          "pull_request_target"):
+            self.assertNotIn(forbidden, text)
+        candidate, checks = text.split("\n  checks:\n")
+        checks, gate = checks.split("\n  validation:\n")
+        self.assertIn("ref: ${{ github.event.pull_request.base.sha }}", candidate)
+        self.assertIn("release_pr.py validate-pr", candidate)
+        self.assertIn("    name: Release PR validation\n    needs: [candidate, checks]\n", gate)
+        self.assertIn("ref: ${{ needs.candidate.outputs.target }}", checks)
+        self.assertIn("      RELEASE_SKIP_TESTS: false\n", checks)
+        steps = self.steps(checks)
+        for name, command in [("Test trusted release helpers", "make test-release-signing"),
+                              ("Block release with open release blockers", "--label release-blocker"),
+                              ("Validate release target", "guard.py check-target"),
+                              ("Build and check release artifacts", "make release-build"),
+                              ("Run infrastructure and integration tests", "make test-infrastructure test-integration")]:
+            self.assertIn(command, steps[name])
+            self.assertNotIn("        if:", steps[name])
+
+    def test_merged_pr_is_built_without_credentials_and_transfers_only_package_data(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
-        validation, release = workflow.split("  release:\n")
-        self.assertIn("  validate:\n", validation)
-        self.assertIn("    needs: validate\n", release)
-        self.assertEqual(workflow.count("    runs-on: ubuntu-latest\n"), 2)
-        self.assertNotIn("environment:", validation)
-        self.assertIn("      actions: read\n", validation)
-        for capability in ("secrets.", "id-token:", "NUGET_PUBLISH_TOKEN", "NuGet/login"):
-            self.assertNotIn(capability, validation)
+        self.assertIn("  push:\n    branches: [main]\n    paths: [ScyllaDB.Alternator.csproj]\n", workflow)
+        self.assertIn("    inputs:\n      pr:\n", workflow)
+        self.assertNotIn("pull_request_target", workflow)
+        handoff, rest = workflow.split("\n  handoff:\n")[1].split("\n  build:\n")
+        build, release = rest.split("\n  release:\n")
+        for job in (handoff, build):
+            for capability in ("environment:", "secrets.", "id-token:", "write", "NUGET_PUBLISH_TOKEN", "NuGet/login"):
+                self.assertNotIn(capability, job)
+        self.assertIn("    needs: handoff\n    if: needs.handoff.outputs.release == 'true'\n", build)
+        self.assertIn("    needs: [handoff, build]\n    if: needs.handoff.outputs.release == 'true'\n", release)
         self.assertIn("    environment: release\n", release)
-        helpers = validation.split("      - name: Test trusted release helpers\n")[1].split("      - name:")[0]
-        self.assertIn("run: make test-release-signing", helpers)
-        self.assertNotIn("if:", helpers)
-        self.assertLess(validation.index("Test trusted release helpers"),
-                        validation.index("Checkout selected release target"))
-        self.assertIn("          ref: ${{ github.sha }}\n", release)
-        self.assertNotIn("inputs.target-tag", release)
+        self.assertIn("      contents: write\n", release)
+        for name, output in (("VERSION", "version"), ("BASE_COMMIT", "base"), ("EXPECTED_TREE", "tree")):
+            self.assertIn("      RELEASE_" + name + ": ${{ needs.handoff.outputs." + output + " }}\n", release)
         for executable in ("release-build", "release-prepare", "dotnet restore", "dotnet test",
                            "try-get", "checkout-one-commit-before"):
             self.assertNotIn(executable, release)
-        upload = validation.split("      - name: Upload validated packages\n")[1].split("      - name:")[0]
+        building, publishing = self.steps(build), self.steps(release)
+        # Packages are built from exactly the merged source, with tools from the workflow revision.
+        source = building["Checkout the merged release source"]
+        self.assertIn("jq -er .landed", source)
+        self.assertIn("""test "$(git rev-parse 'HEAD^{tree}')" = "$RELEASE_EXPECTED_TREE\"""", source)
+        names = list(building)
+        self.assertLess(names.index("Preserve repository signing policy"), names.index("Checkout the merged release source"))
+        self.assertLess(names.index("Checkout the merged release source"), names.index("Build and check release artifacts"))
+        upload = building["Upload release packages"]
         self.assertIn("          path: nupkgs/*.nupkg\n", upload)
         self.assertIn("          if-no-files-found: error\n", upload)
-        self.assertIn("      package-artifact-id: ${{ steps.packages.outputs.artifact-id }}", validation)
-        for output in ("source-sha", "source-ref", "source-ref-sha"):
-            self.assertIn(output + ": ${{ steps.source.outputs." + output + " }}", validation)
-            self.assertIn("${{ needs.validate.outputs." + output + " }}", release)
-        self.assertLess(validation.index("Record selected release source"),
-                        validation.index("Build and check release artifacts"))
-        self.assertEqual(release.count('run: python3 "$RUNNER_TEMP/release-policy/scripts/release/guard.py" check-source'), 2)
-        self.assertLess(release.index("Check validated source before signing"),
-                        release.index("Sign and verify NuGet packages and checksums"))
-        self.assertLess(release.index("Check validated source before publication"),
-                        release.index("Authenticate NuGet trusted publisher"))
-        signing_check = release.split("      - name: Check validated source before signing\n")[1].split("      - name:")[0]
-        self.assertNotIn("if:", signing_check)
-        self.assertNotIn("secrets.", signing_check)
-        self.assertIn("artifact-ids: ${{ needs.validate.outputs.package-artifact-id }}", release)
-        self.assertIn("          merge-multiple: true\n", release)
-        download = release.split("      - name: Download validated packages as data\n")[1].split("      - name:")[0]
+        self.assertIn("name: release-packages-${{ github.run_attempt }}", upload)
+        self.assertIn("      package-artifact-id: ${{ steps.packages.outputs.artifact-id }}", build)
+        download = publishing["Download release packages as data"]
+        self.assertIn("artifact-ids: ${{ needs.build.outputs.package-artifact-id }}", download)
+        self.assertIn("          merge-multiple: true\n", download)
         # Without run-id/github-token overrides the action resolves IDs only
-        # among this run's artifacts; the ID is the validation job's output.
+        # among this run's artifacts; the ID is the build job's output.
         self.assertNotIn("run-id:", download)
         self.assertNotIn("github-token:", download)
-        signing_step = release.split("      - name: Sign and verify NuGet packages and checksums\n")[1].split("      - name:")[0]
-        self.assertIn('run: make -f "$RUNNER_TEMP/release-policy/Makefile" release-sign', signing_step)
-        self.assertNotIn("if:", signing_step)
-        self.assertIn("name: validated-packages-${{ github.run_attempt }}", upload)
         self.assertIn("name: nuget-package-${{ github.run_attempt }}", release)
-        self.assertLess(validation.index("Preserve repository signing policy"),
-                        validation.index("Checkout selected release target"))
-        self.assertIn("      contents: write\n", release)
-        self.assertIn('git -c core.hooksPath=/dev/null checkout --detach "$RELEASE_SOURCE_SHA"', release)
-        self.assertLess(release.index("Preserve trusted release tools"),
-                        release.index("Fetch validated source without executing project code"))
-        self.assertLess(release.index("Verify prepared history with public key only"),
-                        release.index("Authenticate NuGet trusted publisher"))
-        push = release.split("      - name: Publish verified release history\n")[1].split("      - name:")[0]
-        self.assertNotIn("if:", push)
-        self.assertLess(release.index("      - name: Perform release\n"),
-                        release.index("Publish verified release history"))
+        policy = '"$RUNNER_TEMP/release-policy/scripts/release/'
+        for name, command in [
+                ("Reverify the merged PR and its validation", "release_pr.py publish-input"),
+                ("Start from the parent of the merged commit", 'checkout --detach "$RELEASE_BASE_COMMIT"'),
+                ("Check unused release tag before signing", policy + 'guard.py" check-tag'),
+                ("Require the tag to match the merged PR", policy + 'release_pr.py" verify-tags '
+                 '"$RELEASE_VERSION" "$RELEASE_BASE_COMMIT" "$RELEASE_EXPECTED_TREE"'),
+                ("Sign and verify NuGet packages and checksums", 'release-policy/Makefile" release-sign'),
+                ("Check unused release tag before publication", policy + 'guard.py" check-tag'),
+                ("Publish verified release tag", 'release-policy/Makefile" release-push-history')]:
+            self.assertIn(command, publishing[name])
+            self.assertNotIn("        if:", publishing[name])
+        order = ["Preserve trusted release tools", "Reverify the merged PR and its validation",
+                 "Start from the parent of the merged commit", "Check unused release tag before signing",
+                 "Prepare signed release commit and tag", "Verify prepared history with public key only",
+                 "Require the tag to match the merged PR", "Sign and verify NuGet packages and checksums",
+                 "Check unused release tag before publication", "Authenticate NuGet trusted publisher",
+                 "Perform release", "Publish verified release tag"]
+        self.assertEqual([name for name in publishing if name in order], order)
+        for name, block in publishing.items():
+            self.assertEqual("secrets." in block, name in (
+                "Prepare signed release commit and tag", "Sign and verify NuGet packages and checksums"), name)
 
     def test_unsafe_inputs_are_rejected_without_echoing_values(self):
         for name, value in [("RELEASE_VERSION", '1.0.0$(touch unsafe)'),
@@ -417,27 +427,39 @@ class SourceTests(unittest.TestCase):
     def check(self):
         # Substitute only GitHub's ref API; read its response from a real bare remote.
         run = signing.run
-        def remote_ref(command, **kwargs):
+        def remote_refs(command, **kwargs):
             if command[0] != "gh":
                 return run(command, **kwargs)
-            prefix = "repos/owner/repo/git/ref/"
+            prefix = "repos/owner/repo/git/matching-refs/tags/"
             self.assertEqual(command[:2], ["gh", "api"])
             self.assertTrue(command[2].startswith(prefix))
-            ref = "refs/" + urllib.parse.unquote(command[2][len(prefix):])
-            sha = run(["git", "--git-dir", str(self.remote), "rev-parse", "--verify", ref]).strip()
-            return json.dumps({"ref": ref, "object": {"sha": sha}})
-        with patch.object(signing, "run", side_effect=remote_ref):
-            guard.check_source()
+            pattern = "refs/tags/" + urllib.parse.unquote(command[2][len(prefix):]) + "*"
+            refs = run(["git", "--git-dir", str(self.remote), "for-each-ref", "--format=%(refname)", pattern])
+            return json.dumps([{"ref": ref} for ref in refs.splitlines()])
+        with patch.object(signing, "run", side_effect=remote_refs):
+            guard.check_tag()
 
-    def test_branch_advance_after_validation_is_rejected(self):
-        values = self.record()
-        self.assertEqual(values["source-sha"], os.environ["GITHUB_SHA"])
-        self.assertEqual(values["source-ref"], "heads/main")
-        self.check()
+    def test_published_tag_is_rejected_but_an_advanced_main_is_not(self):
+        os.environ["RELEASE_VERSION"] = "2.0.5"
+        signing.run(["git", "-c", "tag.gpgSign=false", "tag", "2.0.5-rc.1"])
+        signing.run(["git", "push", "--quiet", "origin", "refs/tags/2.0.5-rc.1"])
         self.commit()
         signing.run(["git", "push", "--quiet", "origin", "main"])
+        self.check()
+        signing.run(["git", "-c", "tag.gpgSign=false", "tag", "2.0.5"])
+        signing.run(["git", "push", "--quiet", "origin", "refs/tags/2.0.5"])
         with self.assertRaises(guard.Unsafe):
             self.check()
+
+    def test_missing_release_identity_or_unreadable_tags_fail_closed(self):
+        for name, value in (("RELEASE_VERSION", ""), ("GITHUB_REPOSITORY", ""), ("GITHUB_REPOSITORY", "owner/repo/x")):
+            with self.subTest(name=name, value=value), \
+                    patch.dict(os.environ, {"RELEASE_VERSION": "2.0.5", name: value}), \
+                    self.assertRaises(guard.Unsafe):
+                self.check()
+        with patch.dict(os.environ, {"RELEASE_VERSION": "2.0.5"}), \
+                patch.object(signing, "run", return_value='{"message": "error"}'), self.assertRaises(guard.Unsafe):
+            guard.check_tag()
 
     def test_main_advance_since_dispatch_is_rejected_before_build(self):
         self.commit()
@@ -448,15 +470,8 @@ class SourceTests(unittest.TestCase):
     def test_main_tag_cannot_replace_the_main_branch(self):
         signing.run(["git", "-c", "tag.gpgSign=false", "tag", "main"])
         self.assertEqual(self.record()["source-ref"], "heads/main")
-        self.check()
 
-    def test_deleted_source_ref_is_rejected(self):
-        self.record()
-        signing.run(["git", "--git-dir", str(self.remote), "update-ref", "-d", "refs/heads/main"])
-        with self.assertRaises(signing.SigningError):
-            self.check()
-
-    def test_historical_tag_records_parent_and_rejects_moved_tag(self):
+    def test_historical_tag_records_parent(self):
         parent = os.environ["GITHUB_SHA"]
         self.commit()
         signing.run(["git", "-c", "user.name=Release Test", "-c", "user.email=release@example.invalid",
@@ -468,11 +483,6 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(values["source-sha"], parent)
         self.assertEqual(values["source-ref"], "tags/v1.0.0")
         self.assertNotEqual(values["source-ref-sha"], parent)
-        self.check()
-        signing.run(["git", "-c", "tag.gpgSign=false", "tag", "-f", "v1.0.0", parent])
-        signing.run(["git", "push", "--quiet", "--force", "origin", "refs/tags/v1.0.0"])
-        with self.assertRaises(guard.Unsafe):
-            self.check()
         self.assertEqual(signing.run(["git", "rev-parse", "HEAD"]).strip(), parent)
 
     def test_branch_with_slash_is_supported(self):
@@ -480,17 +490,6 @@ class SourceTests(unittest.TestCase):
         signing.run(["git", "push", "--quiet", "origin", "release/1.0"])
         os.environ["RELEASE_TARGET_TAG"] = "release/1.0"
         self.assertEqual(self.record()["source-ref"], "heads/release/1.0")
-        self.check()
-
-    def test_missing_or_inconsistent_source_metadata_fails_closed(self):
-        self.record()
-        for name, value in (("RELEASE_SOURCE_SHA", ""), ("RELEASE_SOURCE_SHA", "invalid"),
-                            ("RELEASE_SOURCE_SHA", "0" * 40), ("RELEASE_SOURCE_REF_SHA", ""),
-                            ("RELEASE_SOURCE_REF", "heads/main\n"),
-                            ("RELEASE_SOURCE_REF", "pull/86/head"), ("GITHUB_REPOSITORY", "")):
-            with self.subTest(name=name, value=value), patch.dict(os.environ, {name: value}), \
-                    self.assertRaises((guard.Unsafe, signing.SigningError)):
-                self.check()
 
 
 if __name__ == "__main__":

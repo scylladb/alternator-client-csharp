@@ -376,8 +376,9 @@ class SigningTests(unittest.TestCase):
             remote = directory / "remote.git"
             signing.run(["git", "init", "--bare", "--quiet", str(remote)])
             signing.run(["git", "remote", "add", "origin", str(remote)])
-            signing.run(["git", "push", "--quiet", "origin", values["baseline"] + ":refs/heads/main"])
             history.push()
+            # Only the trusted checkout knows earlier tags; the retained bundle does not.
+            signing.run(["git", "-c", "tag.gpgSign=false", "tag", "2.0.4"])
             refs = signing.run(["git", "--git-dir", str(remote), "show-ref"])
             head = signing.run(["git", "rev-parse", "HEAD"])
             build_commands = Path(os.environ["BUILD_OBSERVATIONS"]).read_bytes()
@@ -412,6 +413,7 @@ class SigningTests(unittest.TestCase):
                 "    draft = {'tag_name': '2.0.5', 'draft': True, 'published_at': None}",
                 "    print(json.dumps([[], [draft]] if os.environ.get('RECOVERY_DRAFT') == 'true' else [[]]))",
                 "elif endpoint.endswith('/generate-notes'):",
+                "    assert 'previous_tag_name=2.0.4' in args, args",
                 "    if os.environ.get('RECOVERY_FAIL_NOTES') == 'true': sys.exit(23)",
                 "    print(json.dumps({'body': 'Filtered recovered notes'}))",
                 "elif endpoint.endswith('/releases'):",
@@ -445,7 +447,7 @@ class SigningTests(unittest.TestCase):
             self.assertEqual(sum(args[1] == "repos/owner/repo/releases" for args in calls), 1)
             git_calls = [json.loads(line) for line in git_log.read_text().splitlines()]
             self.assertFalse(any(part in {"push", "commit", "commit-tree", "mktag", "tag"}
-                                 for args in git_calls for part in args))
+                                 for args in git_calls if args[2:4] != ["tag", "--list"] for part in args))
             self.assertEqual(Path(os.environ["BUILD_OBSERVATIONS"]).read_bytes(), build_commands)
             self.assertEqual({path: path.read_bytes() for path in retained}, retained)
             with patch.dict(os.environ, {"RECOVERY_GIT_LOG": str(git_log)}):
@@ -480,7 +482,8 @@ class SigningTests(unittest.TestCase):
             shutil.copyfile(self.public, helper.with_name("publisher.asc"))
             shutil.copyfile(ROOT / "scripts/release/guard.py", helper.with_name("guard.py"))
             shutil.copyfile(ROOT / "scripts/release/history.py", helper.with_name("history.py"))
-            shutil.copyfile(ROOT / "scripts/release/github_release.py", helper.with_name("github_release.py"))
+            for name in ("github_release.py", "release_pr.py", "release_project.py"):
+                shutil.copyfile(ROOT / "scripts/release" / name, helper.with_name(name))
             Path("ScyllaDB.Alternator.csproj").write_text(
                 '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
                 '<TargetFramework>net10.0</TargetFramework><PackageId>ScyllaDB.Alternator</PackageId>'
@@ -557,8 +560,8 @@ class SigningTests(unittest.TestCase):
             self.assertEqual(prepared["baseline"], before.strip())
             self.assertIn("<VersionPrefix>1.0.0</VersionPrefix>",
                           signing.run(["git", "show", "1.0.0:ScyllaDB.Alternator.csproj"]))
-            self.assertIn("<VersionSuffix>dev</VersionSuffix>", signing.run([
-                "git", "show", prepared["development-commit"] + ":ScyllaDB.Alternator.csproj"]))
+            self.assertEqual(signing.run(["git", "rev-parse", "refs/heads/release-prepared/1.0.0"]).strip(),
+                             prepared["release-commit"])
             self.assertFalse(list(directory.glob("release-signing-*")))
             self.assertFalse(Path(os.environ["GITHUB_ENV"]).exists())
 
@@ -583,22 +586,7 @@ class SigningTests(unittest.TestCase):
         signing.run(["make", "release-prepare", "RELEASE_VERSION=1.0.0"])
         return remote, history.verify()
 
-    def test_history_push_from_detached_checkout_publishes_both_refs_without_hooks(self):
-        with self.make_repository() as directory:
-            remote, prepared = self.prepare_remote_history(directory)
-            marker = directory / "hook-ran"
-            hook = Path(".git/hooks/pre-push")
-            hook.write_text("#!/bin/sh\ntouch '" + str(marker) + "'\nexit 99\n")
-            hook.chmod(0o700)
-            signing.run(["make", "release-push-history"])
-            self.assertEqual(signing.run(["git", "--git-dir", str(remote), "rev-parse", "refs/heads/main"]).strip(),
-                             prepared["development-commit"])
-            self.assertEqual(signing.run(["git", "--git-dir", str(remote), "rev-parse", "refs/tags/1.0.0^{commit}"]).strip(),
-                             prepared["release-commit"])
-            self.assertFalse(marker.exists())
-            self.assertEqual(signing.run(["git", "rev-parse", "HEAD"]).strip(), prepared["baseline"])
-
-    def test_history_push_rejects_advanced_main_without_publishing_tag(self):
+    def test_history_push_publishes_only_the_tag_without_hooks_even_if_main_advanced(self):
         with self.make_repository() as directory:
             remote, prepared = self.prepare_remote_history(directory)
             advanced = signing.run(["git", "-c", "user.name=Other", "-c", "user.email=other@example.invalid",
@@ -606,13 +594,20 @@ class SigningTests(unittest.TestCase):
                                     "-m", "Concurrent change"]).strip()
             signing.run(["git", "--git-dir", str(remote), "fetch", "--quiet", str(Path.cwd()), advanced])
             signing.run(["git", "--git-dir", str(remote), "update-ref", "refs/heads/main", advanced])
-            with self.assertRaises(signing.SigningError):
-                history.push()
-            self.assertEqual(signing.run(["git", "--git-dir", str(remote), "rev-parse", "refs/heads/main"]).strip(), advanced)
-            self.assertEqual(signing.invoke(["git", "--git-dir", str(remote), "show-ref", "--verify", "--quiet",
-                                             "refs/tags/1.0.0"]).returncode, 1)
+            marker = directory / "hook-ran"
+            hook = Path(".git/hooks/pre-push")
+            hook.write_text("#!/bin/sh\ntouch '" + str(marker) + "'\nexit 99\n")
+            hook.chmod(0o700)
+            signing.run(["make", "release-push-history"])
+            refs = signing.run(["git", "--git-dir", str(remote), "for-each-ref", "--format=%(refname) %(objectname)"])
+            tag = signing.run(["git", "rev-parse", "refs/tags/1.0.0"]).strip()
+            self.assertEqual(refs.splitlines(), ["refs/heads/main " + advanced, "refs/tags/1.0.0 " + tag])
+            self.assertEqual(signing.run(["git", "--git-dir", str(remote), "rev-parse", "refs/tags/1.0.0^{commit}"]).strip(),
+                             prepared["release-commit"])
+            self.assertFalse(marker.exists())
+            self.assertEqual(signing.run(["git", "rev-parse", "HEAD"]).strip(), prepared["baseline"])
 
-    def test_history_push_rejects_remote_tag_collision_without_advancing_main(self):
+    def test_history_push_rejects_remote_tag_collision(self):
         with self.make_repository() as directory:
             remote, prepared = self.prepare_remote_history(directory)
             signing.run(["git", "--git-dir", str(remote), "update-ref", "refs/tags/1.0.0", prepared["baseline"]])
@@ -627,15 +622,19 @@ class SigningTests(unittest.TestCase):
             prepared = history.verify()
             branch = "refs/heads/release-prepared/1.0.0"
             unsigned = signing.run(["git", "-c", "user.name=Other", "-c", "user.email=other@example.invalid",
-                                    "commit-tree", prepared["development-tree"], "-p", prepared["release-commit"],
-                                    "-m", "Unsigned development"]).strip()
-            changed = {**prepared, "development-commit": unsigned}
-            history.write_manifest(changed)
-            signing.run(["git", "update-ref", branch, unsigned])
-            with self.assertRaises(signing.SigningError):
-                history.verify()
+                                    "commit-tree", prepared["release-tree"], "-p", prepared["baseline"],
+                                    "-m", "Unsigned release"]).strip()
+            # A second commit on the prepared branch is as unacceptable as an unsigned release.
+            following = signing.run(["git", "-c", "user.name=Other", "-c", "user.email=other@example.invalid",
+                                     "commit-tree", prepared["release-tree"], "-p", prepared["release-commit"],
+                                     "-m", "Following commit"]).strip()
+            for commit, manifest in ((unsigned, {**prepared, "release-commit": unsigned}), (following, prepared)):
+                history.write_manifest(manifest)
+                signing.run(["git", "update-ref", branch, commit])
+                with self.assertRaises(signing.SigningError):
+                    history.verify()
             history.write_manifest(prepared)
-            signing.run(["git", "update-ref", branch, prepared["development-commit"]])
+            signing.run(["git", "update-ref", branch, prepared["release-commit"]])
             tag_object = signing.run(["git", "rev-parse", "refs/tags/1.0.0"]).strip()
             signing.run(["git", "update-ref", "refs/tags/1.0.0", prepared["release-commit"]])
             with self.assertRaises(signing.SigningError):
@@ -830,7 +829,7 @@ class FixtureCleanupTests(unittest.TestCase):
         while True:
             try:
                 stopped = status.read_text().split()[2] == "Z"
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
                 stopped = True
             if stopped or time.monotonic() >= deadline:
                 break

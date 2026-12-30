@@ -46,9 +46,6 @@ def check_inputs():
     version = os.environ.get("RELEASE_VERSION", "")
     if version and not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?", version):
         raise Unsafe("invalid release version")
-    next_version = os.environ.get("RELEASE_NEXT_VERSION", "")
-    if next_version and not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", next_version):
-        raise Unsafe("invalid next development version")
     if os.environ.get("RELEASE_SKIP_TESTS", "false") not in ("true", "false", "1", "0", ""):
         raise Unsafe("invalid test control")
     if os.environ.get("DOTNET_VERBOSITY", "normal") not in ("quiet", "minimal", "normal"):
@@ -63,11 +60,6 @@ def check_inputs():
     for name in ("MSBUILDDEBUGENGINE", "MSBUILDDEBUGPATH", "MSBUILDDEBUGCOMM", "MSBuildEmitSolution"):
         if os.environ.get(name):
             raise Unsafe("MSBuild debug output is disabled")
-
-
-def check_publication_target():
-    if os.environ.get("RELEASE_TARGET_TAG", "main") != "main":
-        raise Unsafe("new package publication requires main; use a dry run for historical sources")
 
 
 def property_names(value):
@@ -144,30 +136,16 @@ def record_source():
     print("source-ref-sha=" + source_ref_sha)
 
 
-def check_source():
-    """Reject a moved source ref while retaining the exact validated package data."""
+def check_tag():
+    """Reject a release version that was already published."""
     repository = os.environ.get("GITHUB_REPOSITORY", "")
-    source_sha = os.environ.get("RELEASE_SOURCE_SHA", "")
-    source_ref = os.environ.get("RELEASE_SOURCE_REF", "")
-    source_ref_sha = os.environ.get("RELEASE_SOURCE_REF_SHA", "")
-    if (not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
-            or not re.fullmatch(r"[0-9a-f]{40}", source_sha)
-            or not re.fullmatch(r"[0-9a-f]{40}", source_ref_sha)
-            or not source_ref.startswith(("heads/", "tags/"))):
-        raise Unsafe("missing or invalid validated source")
-    signing.run(["git", "check-ref-format", "refs/" + source_ref])
-    if source_ref.startswith("heads/") and source_sha != source_ref_sha:
-        raise Unsafe("validated branch source does not match its recorded ref")
-    endpoint = "repos/" + repository + "/git/ref/" + urllib.parse.quote(source_ref, safe="/")
-    remote = json.loads(signing.run(["gh", "api", endpoint]))
-    if remote.get("ref") != "refs/" + source_ref or remote.get("object", {}).get("sha") != source_ref_sha:
-        raise Unsafe("release source changed after validation; start a new run")
     version = os.environ.get("RELEASE_VERSION", "")
-    if version:
-        endpoint = "repos/" + repository + "/git/matching-refs/tags/" + urllib.parse.quote(version, safe="")
-        tags = json.loads(signing.run(["gh", "api", endpoint]))
-        if not isinstance(tags, list) or any(tag.get("ref") == "refs/tags/" + version for tag in tags):
-            raise Unsafe("release tag already exists; do not replace a published release")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or not version:
+        raise Unsafe("missing or invalid release identity")
+    endpoint = "repos/" + repository + "/git/matching-refs/tags/" + urllib.parse.quote(version, safe="")
+    tags = json.loads(signing.run(["gh", "api", endpoint]))
+    if not isinstance(tags, list) or any(tag.get("ref") == "refs/tags/" + version for tag in tags):
+        raise Unsafe("release tag already exists; do not replace a published release")
 
 
 def secret_forms(env):
@@ -455,17 +433,14 @@ def main():
                 checkout_target()
                 return 0
             check_inputs()
-            if sys.argv[1:] == ["check-publication-target"]:
-                check_publication_target()
-                return 0
             if sys.argv[1:] == ["check-target"]:
                 check_target()
                 return 0
             if sys.argv[1:] == ["record-source"]:
                 record_source()
                 return 0
-            if sys.argv[1:] == ["check-source"]:
-                check_source()
+            if sys.argv[1:] == ["check-tag"]:
+                check_tag()
                 return 0
             logs = Path(os.environ.get("RELEASE_LOG_DIR", "/tmp/alternator-release-logs"))
             if sys.argv[1:] == ["publish"]:
@@ -494,7 +469,7 @@ def main():
                 env = signing.build_environment()
                 env["DOTNET_FORMAT_VERBOSITY"] = "normal"
                 return capture(sys.argv[2:], env, secret_forms(os.environ), logs, interrupted)
-            raise Unsafe("expected run COMMAND, publish, check-user, check-target, record-source, check-source, or checkout-target")
+            raise Unsafe("expected run COMMAND, publish, check-user, check-target, record-source, check-tag, or checkout-target")
     except (Unsafe, signing.SigningError):
         print("Release safety check failed; values withheld.", file=sys.stderr)
     except Exception:

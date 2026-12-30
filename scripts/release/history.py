@@ -57,7 +57,7 @@ def tree_with_project(baseline, project):
         return git("write-tree", env=env)
 
 
-def plan_values(baseline=None, version=None, next_version=None):
+def plan_values(baseline=None, version=None):
     baseline = baseline or os.environ.get("RELEASE_BASE_COMMIT") or git("rev-parse", "HEAD")
     if not re.fullmatch(r"[0-9a-f]{40}", baseline):
         raise signing.SigningError("Release history requires the original commit SHA.")
@@ -68,16 +68,8 @@ def plan_values(baseline=None, version=None, next_version=None):
     version = version or os.environ.get("RELEASE_VERSION") or root.findtext("./PropertyGroup/VersionPrefix", "")
     if not re.fullmatch(VERSION, version):
         raise signing.SigningError("Release history requires a semantic package version without build metadata.")
-    parts = version.split("-", 1)[0].split(".")
-    next_version = next_version or os.environ.get("RELEASE_NEXT_VERSION") or \
-        ".".join([parts[0], parts[1], str(int(parts[2]) + 1)])
-    if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", next_version):
-        raise signing.SigningError("Next development version must be a numeric semantic version.")
-    if tuple(map(int, next_version.split("."))) <= tuple(map(int, parts)):
-        raise signing.SigningError("Next development version must follow the release version.")
-    return {"baseline": baseline, "version": version, "next-version": next_version,
-            "tag": version, "release-tree": tree_with_project(baseline, versioned_project(original, version)),
-            "development-tree": tree_with_project(baseline, versioned_project(original, next_version, True))}
+    return {"baseline": baseline, "version": version, "tag": version,
+            "release-tree": tree_with_project(baseline, versioned_project(original, version))}
 
 
 def write_manifest(values):
@@ -96,7 +88,7 @@ def write_manifest(values):
 
 def read_manifest():
     values = json.loads(manifest_path().read_text())
-    expected = plan_values(values["baseline"], values["version"], values["next-version"])
+    expected = plan_values(values["baseline"], values["version"])
     if any(values.get(key) != value for key, value in expected.items()):
         raise signing.SigningError("Release history metadata does not match the source.")
     baseline = os.environ.get("RELEASE_BASE_COMMIT")
@@ -119,13 +111,13 @@ def plan():
         if result.returncode != 1:
             raise signing.SigningError("Release version already has a local tag or prepared branch; use a new version.")
     write_manifest(values)
-    for key in ("version", "next-version", "release-tree"):
+    for key in ("version", "release-tree"):
         print(key + "=" + values[key])
 
 
 def create():
     values = read_manifest()
-    if "development-commit" in values:
+    if "release-commit" in values:
         verify()
         retain_bundle(values)
         return
@@ -136,8 +128,6 @@ def create():
             raise signing.SigningError("Existing release refs must not be replaced.")
     release = git("commit-tree", "-S", values["release-tree"], "-p", values["baseline"],
                   "-m", "Release " + values["version"])
-    development = git("commit-tree", "-S", values["development-tree"], "-p", release,
-                      "-m", "Start " + values["next-version"] + " development")
     tag_payload = ("object " + release + "\ntype commit\ntag " + tag + "\ntagger "
                    + git("var", "GIT_COMMITTER_IDENT") + "\n\nRelease " + values["version"] + "\n")
     signature = signing.credential_gpg(["--local-user", signing.SIGNING + "!", "--armor", "--detach-sign"],
@@ -145,8 +135,8 @@ def create():
     tag_object = git("mktag", input=tag_payload + signature)
     # Publish both local refs in one transaction; collisions leave both unchanged.
     git("update-ref", "--stdin", input="start\ncreate refs/tags/" + tag + " " + tag_object
-        + "\ncreate " + branch + " " + development + "\nprepare\ncommit\n")
-    values.update({"release-commit": release, "development-commit": development})
+        + "\ncreate " + branch + " " + release + "\nprepare\ncommit\n")
+    values["release-commit"] = release
     write_manifest(values)
     verify()
     retain_bundle(values)
@@ -162,19 +152,14 @@ def retain_bundle(values):
 
 def verify():
     values = read_manifest()
-    release, development = values["release-commit"], values["development-commit"]
-    if any(not re.fullmatch(r"[0-9a-f]{40}", commit) for commit in (release, development)):
-        raise signing.SigningError("Invalid prepared commit IDs.")
-    git("merge-base", "--is-ancestor", values["baseline"], development)
-    if (git("rev-list", "--reverse", values["baseline"] + ".." + development).splitlines() != [release, development]
-            or git("rev-parse", release + "^@") != values["baseline"]
-            or git("rev-parse", development + "^@") != release
+    release = values["release-commit"]
+    if not re.fullmatch(r"[0-9a-f]{40}", release):
+        raise signing.SigningError("Invalid prepared commit ID.")
+    if (git("rev-parse", release + "^@") != values["baseline"]
             or git("rev-parse", release + "^{tree}") != values["release-tree"]
-            or git("rev-parse", development + "^{tree}") != values["development-tree"]
-            or git("rev-parse", "refs/heads/release-prepared/" + values["version"]) != development):
-        raise signing.SigningError("Prepared history does not match the planned commits and trees.")
-    for commit in (release, development):
-        signing.verify_commit(commit)
+            or git("rev-parse", "refs/heads/release-prepared/" + values["version"]) != release):
+        raise signing.SigningError("Prepared history does not match the planned commit and tree.")
+    signing.verify_commit(release)
     signing.verify_tag(values["tag"], release)
     return values
 
@@ -184,9 +169,8 @@ def push():
     if os.environ.get("RELEASE_SOURCE_REF", "heads/main") != "heads/main":
         print("Historical release: prepared history remains local.")
         return
-    # The explicit lease rejects an advanced or rewritten main; both refs update atomically.
-    git("push", "--atomic", "--force-with-lease=refs/heads/main:" + values["baseline"], "origin",
-        values["development-commit"] + ":refs/heads/main", "refs/tags/" + values["tag"])
+    # Only the tag is published. main already holds the merged release PR and may have advanced.
+    git("push", "origin", "refs/tags/" + values["tag"])
 
 
 def main():

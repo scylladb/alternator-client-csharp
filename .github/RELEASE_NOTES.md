@@ -1,8 +1,8 @@
 # Release notes
 
 The protected Release workflow creates a GitHub release after NuGet publication
-and verified release-history publication. New package publication requires `main`;
-non-main requests fail before target checkout or release preparation. Historical
+and publication of the signed tag. New package publication starts only from a release
+pull request merged to `main`. Historical
 preparation and dry runs remain available without package or remote Git publication.
 The notes helper verifies the exact authoritative remote version tag, preserves an
 existing published release, rejects drafts or unpublished releases, and marks semantic
@@ -36,7 +36,7 @@ Publication remains asynchronous. For each relevant PR since the previous releas
 run **Classify release notes** with its PR number to backfill classification, including
 merged PRs. Check that the completed run used the final PR changes, inspect those
 changes against the support-path policy, and verify the resulting omission label.
-Resolve failed or skipped runs and incorrect labels before starting the release.
+Resolve failed or skipped runs and incorrect labels before merging the release PR.
 A green run alone does not prove that later changes were classified.
 
 There is no automated release barrier. If manual verification is missed, published
@@ -48,7 +48,7 @@ preserved; automated synchronization is outside this PR and is not scheduled.
 Use **Recover GitHub release notes** from `main` and enter the original release run ID
 and the attempt containing its `nuget-package-ATTEMPT` artifact. The same protected
 `release` environment approval applies. Recovery verifies the retained signed manifest,
-reconstructs and verifies both signed history commits and the annotated tag from the
+reconstructs and verifies the signed release commit and the annotated tag from the
 bundle in a temporary repository, and compares the exact tag object with GitHub.
 It creates only a missing GitHub release and preserves an existing published release.
 It never rebuilds or signs artifacts, republishes NuGet packages, or pushes Git refs.
@@ -65,5 +65,5 @@ Recovery needs `release-history.json`, its `.asc` signature, and
 `release-history.bundle`. Missing, expired, tampered, or changed authority stops
 recovery. Actions artifact retention limits availability. This verifies the retained
 history and tag, not the bytes currently served by NuGet. A package-publication or
-Git-history-publication failure still requires the signing policy's reconciliation
+tag-publication failure still requires the signing policy's reconciliation
 procedure; notes-only recovery cannot repair those earlier stages.
