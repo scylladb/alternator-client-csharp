@@ -50,7 +50,7 @@ jobs:
 
       - name: Retain the verified release identity
         if: steps.landing.outputs.release == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-landed
           path: ${{ runner.temp }}/landed/
@@ -91,7 +91,7 @@ jobs:
           cp scripts/release/signing.py scripts/release/guard.py scripts/release/history.py scripts/release/github_release.py scripts/release/publisher.asc "$RUNNER_TEMP/release-policy/scripts/release/"
 
       - name: Download the verified release identity
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-landed
           path: ${{ runner.temp }}/landed
@@ -102,7 +102,7 @@ jobs:
           test "$(git rev-parse 'HEAD^{tree}')" = "$RELEASE_EXPECTED_TREE"
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
 
@@ -114,14 +114,14 @@ jobs:
 
       - name: Upload release packages
         id: packages
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-packages-${{ github.run_attempt }}
           path: nupkgs/*.nupkg
           if-no-files-found: error
 
       - name: Upload sanitized build logs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: build-logs-${{ github.run_attempt }}
@@ -172,7 +172,7 @@ jobs:
           cp scripts/release/release_pr.py scripts/release/release_project.py scripts/release/signing.py scripts/release/guard.py scripts/release/history.py scripts/release/github_release.py scripts/release/publisher.asc "$RUNNER_TEMP/release-policy/scripts/release/"
 
       - name: Download the verified release identity
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-landed
           path: ${{ runner.temp }}/landed
@@ -190,14 +190,14 @@ jobs:
         run: python3 "$RUNNER_TEMP/release-policy/scripts/release/history.py" plan
 
       - name: Download release packages as data
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.package-artifact-id }}
           path: nupkgs
           merge-multiple: true
 
       - name: Set up .NET for publication
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
 
@@ -285,7 +285,7 @@ jobs:
         run: python3 scripts/release/select_version.py release-summary
 
       - name: Upload NuGet package
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: nuget-package-${{ github.run_attempt }}
@@ -299,7 +299,7 @@ jobs:
             nupkgs/release-history.bundle
 
       - name: Upload sanitized release logs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: release-logs-${{ github.run_attempt }}
