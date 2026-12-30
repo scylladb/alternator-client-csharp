@@ -253,7 +253,15 @@ Additional HTTP transport aliases are available for callers using cross-SDK opti
 
 ## TLS
 
-TLS options are configured on the Alternator builder and applied to the AWS SDK HTTP client factory.
+HTTPS connections validate server certificates against the system trust store and verify hostnames
+by default. This applies to the Alternator builder, `HelperOptions`, and an explicit null TLS
+configuration. TLS options are applied to both DynamoDB requests and live-node discovery.
+
+This changes the previous default, which accepted all certificates. Deployments using private or
+self-signed certificates must configure their CA or system trust store. Certificates must cover the
+hostnames or IP addresses used for seed and discovered nodes.
+
+Configure a private CA on the Alternator builder:
 
 ```csharp
 var tls = TlsConfig.builder()
@@ -296,9 +304,12 @@ var tls = TlsConfig.builder()
 Convenience factories:
 
 ```csharp
-TlsConfig trustAll = TlsConfig.trustAll();
-TlsConfig systemDefault = TlsConfig.systemDefault();
+TlsConfig systemDefault = TlsConfig.systemDefault(); // also used when TLS is not configured
+TlsConfig trustAll = TlsConfig.trustAll();           // development/testing only
 ```
+
+`withDisableCertificateChecks()` and `TlsConfig.trustAll()` explicitly disable certificate and
+hostname verification for development/testing.
 
 TLS session resumption, including TLS session tickets when the server supports
 them, is enabled by default on the default .NET `SocketsHttpHandler` transport.

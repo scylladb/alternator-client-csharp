@@ -350,6 +350,33 @@ namespace ScyllaDB.Alternator
             Assert.That(wrapper.Config.HeadersWhitelist, Does.Contain("Content-Encoding"));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ClientAndDiscoveryUseSystemTlsByDefaultTest(bool useHelperOptions)
+        {
+            var builder = AlternatorDynamoDBClient.builder()
+                .endpointOverride("https://127.0.0.1:8181")
+                .WithoutValidation()
+                .WithDeferredStart();
+            if (useHelperOptions)
+            {
+                builder.WithOptions(HelperOptionsBuilder.Create()
+                    .WithInitialNodeUri(new Uri("https://127.0.0.1:8181"))
+                    .WithoutValidation()
+                    .WithDeferredStart()
+                    .Build());
+            }
+
+            using var wrapper = builder.buildWithAlternatorAPI();
+            var discoveryConfig = GetAlternatorLiveNodesConfig(wrapper.getAlternatorLiveNodes());
+            foreach (var config in new[] { wrapper.Config, discoveryConfig })
+            {
+                Assert.That(config.getTlsConfig().isTrustAllCertificates(), Is.False);
+                Assert.That(config.getTlsConfig().isTrustSystemCaCerts(), Is.True);
+                Assert.That(config.getTlsConfig().isVerifyHostname(), Is.True);
+            }
+        }
+
         [Test]
         public void AlternatorDynamoDBClientBuilderDisableCertificateChecksWinsAtBuildLikeJavaTest()
         {

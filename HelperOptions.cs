@@ -85,7 +85,7 @@ namespace ScyllaDB.Alternator
 
         public long HttpClientTimeoutMs { get; set; } = AlternatorConfig.DefaultHttpClientTimeoutMs;
 
-        public TlsConfig TlsConfig { get; set; } = TlsConfig.TrustAll();
+        public TlsConfig TlsConfig { get; set; } = TlsConfig.SystemDefault();
 
         public RequestCompressionAlgorithm CompressionAlgorithm { get; set; } = RequestCompressionAlgorithm.None;
 
