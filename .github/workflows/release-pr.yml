@@ -82,7 +82,7 @@ jobs:
           fi
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
 
@@ -106,14 +106,14 @@ jobs:
         run: python3 scripts/release/guard.py run make test-infrastructure test-integration
 
       - name: Upload validated packages
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: validated-packages-${{ github.run_attempt }}
           path: nupkgs/*.nupkg
           if-no-files-found: error
 
       - name: Upload sanitized validation logs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: validation-logs-${{ github.run_attempt }}
